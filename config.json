@@ -1,0 +1,76 @@
+{
+  "start_date": "2026-12-09",
+  "end_date": "2026-12-10",
+  "timeframe": 15,
+  "symbol": "BTCUSDT",
+  "order_type": "FAK",
+  "initial_balance": 1000.0,
+  "risk": {
+    "type": "percent",
+    "value": 10.0
+  },
+  "seed": 1,
+  "speed": 0,
+  "workers": 4,
+  "engine_mode": "exact",
+  "parallel_days": true,
+  "warmup_min": 20.0,
+  "tail_min": 20.0,
+  "paths": {
+    "data_dir": "data",
+    "output_dir": "results"
+  },
+  "telonex": {
+    "api_key": "tlx_0866174a5471d77ca5fb678f1ebf9dfc",
+    "book": "book_snapshot_full",
+    "binance": "telonex",
+    "oracle_id": "slug=btc",
+    "no_trades": false,
+    "workers": 16,
+    "levels": 0,
+    "numbers": 8,
+    "quotes": "all"
+  },
+  "latency_settings": "",
+  "plugins": [],
+  "parts_off": [],
+  "use_all_toggles": false,
+  "toggles": {
+    "ev.max_odds_enabled": false,
+    "ev.adx_filter_enabled": false,
+    "ev.regime_vol_drift_enabled": false,
+    "ev.parkinson_vol_enabled": false,
+    "underdog.enabled": false,
+    "underdog.momentum_filter": false,
+    "underdog.tp_sl_enabled": false,
+    "flip.enabled": false,
+    "longshot.sniper_enabled": true,
+    "longshot.maker_enabled": true,
+    "longshot.engine_enabled": true,
+    "longshot.require_regular_trade": true,
+    "longshot.only_without_regular_trade": false,
+    "longshot.one_at_a_time": true,
+    "longshot.enter_anytime": false,
+    "halt.enabled": false,
+    "halt.daily_stoploss_enabled": false
+  },
+  "halt": {
+    "daily_stoploss_pct": 20.0,
+    "max_daily_loss_usd": 0.0,
+    "max_drawdown_pct": 0.0,
+    "max_consecutive_losses": 0,
+    "cooldown_minutes": 60,
+    "max_open_usd": 0.0
+  },
+  "flip": {
+    "min_conviction": 0.8,
+    "min_minutes_left": 9.0
+  },
+  "underdog": {
+    "take_profit_cents": 25.0,
+    "stop_loss_pct": 50.0
+  },
+  "strategy": {},
+  "bot_consts": {},
+  "sim_overrides": {}
+}

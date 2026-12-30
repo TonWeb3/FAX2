@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>Backtest Dashboard - GTD-main</title>
+    <script>
+        const _origWarn = console.warn;
+        console.warn = function(...args) {
+            if (args[0] && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
+            _origWarn.apply(console, args);
+        };
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+    <style>
+        [x-cloak] { display: none !important; }
+        .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen p-4 sm:p-8" x-data="backtestDashboard()" x-init="init()" x-cloak>
+    <div class="max-w-6xl mx-auto">
+        <!-- Clean Header (single Settings link, status dots, NO duplicate Start button, NO POB/HYBRID/SINGLE badges) -->
+        <header class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 sm:mb-8 gap-4">
+            <div class="flex items-center gap-3 flex-wrap">
+                <h1 class="text-2xl sm:text-3xl font-bold text-blue-400" x-text="(cfg.symbol || 'BTCUSDT') + ' ' + (cfg.timeframe || 15) + 'm Backtester'"></h1>
+                <span x-show="cfg.use_all_toggles"
+                      class="bg-purple-900/80 text-purple-200 border border-purple-400/60 px-2.5 py-0.5 rounded font-mono text-xs font-bold tracking-wider uppercase">
+                    Per-Toggle Mode
+                </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="flex items-center space-x-3 text-[11px] sm:text-xs">
+                    <div class="flex items-center" :title="'Integrated strategy status: ' + (checks.bot_label || 'unknown')">
+                        <div :class="checks.bot_ok ? 'bg-green-500' : 'bg-red-500'" class="w-2 h-2 rounded-full mr-1"></div>
+                        <span class="text-gray-400">Strategy</span>
+                    </div>
+                    <div class="flex items-center" title="Telonex API key status (config.json)">
+                        <div :class="checks.telonex_key_set ? 'bg-green-500' : 'bg-amber-500'" class="w-2 h-2 rounded-full mr-1"></div>
+                        <span class="text-gray-400">Telonex Key</span>
+                    </div>
+                    <div class="flex items-center" title="Local Telonex data cache">
+                        <div :class="checks.data_cache?.exists ? 'bg-green-500' : 'bg-gray-500'" class="w-2 h-2 rounded-full mr-1"></div>
+                        <span class="text-gray-400">Data Cache</span>
+                    </div>
+                </div>
+
+                <a href="/settings" title="Trading toggles & backtest settings"
+                   class="text-gray-200 hover:text-white bg-gray-800 hover:bg-gray-700 border border-gray-700 transition px-3.5 py-2 rounded-lg flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    <span>Settings</span>
+                </a>
+            </div>
+        </header>
+
+        <!-- Inline Notice Banner -->
+        <div x-show="banner.text"
+             :class="banner.type === 'error' ? 'bg-red-900/50 border-red-500 text-red-200' : (banner.type === 'ok' ? 'bg-emerald-900/50 border-emerald-500 text-emerald-200' : 'bg-blue-900/50 border-blue-500 text-blue-200')"
+             class="border rounded-lg px-4 py-3 mb-6 text-sm flex items-center justify-between gap-4">
+            <span x-text="banner.text"></span>
+            <button type="button" @click="banner.text = ''" class="text-xs uppercase font-bold opacity-80 hover:opacity-100 cursor-pointer">Dismiss</button>
+        </div>
+
+        <!-- Run Controls Card (ONLY ONE Start / Stop button) -->
+        <div class="bg-gray-800 border border-gray-700 rounded-lg shadow-lg p-4 sm:p-5 mb-6 space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                <div>
+                    <label for="run-start-date" class="block text-[10px] uppercase font-bold tracking-wider text-gray-400 mb-1">Start Date (UTC)</label>
+                    <input id="run-start-date" type="date" x-model="runForm.start_date" :disabled="run.running"
+                           class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm text-white font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:opacity-50">
+                </div>
+                <div>
+                    <label for="run-end-date" class="block text-[10px] uppercase font-bold tracking-wider text-gray-400 mb-1">End Date (UTC, excl.)</label>
+                    <input id="run-end-date" type="date" x-model="runForm.end_date" :disabled="run.running"
+                           class="w-full bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-sm text-white font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:opacity-50">
+                </div>
+                <div class="flex flex-col gap-1 text-[11px] font-mono text-gray-300 lg:px-2 pb-0.5">
+                    <span>Engine: <strong :class="cfg.engine_mode === 'fast' ? 'text-purple-400' : 'text-blue-400'" x-text="cfg.engine_mode === 'fast' ? 'Fast Sweep' : ('Exact' + (cfg.parallel_days ? ' (Parallel Days)' : ''))"></strong> · <strong class="text-gray-200" x-text="cfg.order_type || 'FAK'"></strong></span>
+                    <span :class="checks.telonex_key_set ? 'text-emerald-400' : 'text-amber-400'"
+                          x-text="checks.telonex_key_set ? '● Telonex Key Ready' : '● Telonex Key Not Set'"></span>
+                </div>
+                <div class="flex gap-2">
+                    <button type="button" @click="run.running ? stopRun() : startRun()" :disabled="busy"
+                            class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg font-bold uppercase text-xs transition disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                            :class="run.running ? 'bg-red-600 hover:bg-red-500' : 'bg-green-600 hover:bg-green-500'">
+                        <svg x-show="busy || run.running" class="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+                        </svg>
+                        <span x-text="run.running ? '■ Stop' : '▶ Start Backtest'"></span>
+                    </button>
+                    <button type="button" @click="refreshAll()" title="Refresh dashboard"
+                            class="bg-gray-700 hover:bg-gray-600 text-gray-200 px-3 py-2.5 rounded-lg text-xs font-bold uppercase cursor-pointer">↻</button>
+                </div>
+            </div>
+
+            <!-- Active Settings Toggles Preview -->
+            <div class="pt-3 border-t border-gray-700/80 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span class="text-gray-400 font-bold uppercase tracking-wider mr-1">Active Toggles:</span>
+                <template x-if="cfg.use_all_toggles">
+                    <span class="bg-purple-900/60 border border-purple-500/40 text-purple-200 px-2 py-0.5 rounded font-mono">
+                        Use All Toggles at Once — Baseline + each of the <span x-text="cfg.total_toggles || 0"></span> toggles tested separately
+                    </span>
+                </template>
+                <template x-if="!cfg.use_all_toggles && (cfg.active_toggle_labels || []).length === 0">
+                    <span class="text-gray-500 font-mono">None ON (all OFF)</span>
+                </template>
+                <template x-if="!cfg.use_all_toggles">
+                    <template x-for="lbl in (cfg.active_toggle_labels || [])" :key="lbl">
+                        <span class="bg-gray-900 border border-blue-500/40 text-blue-300 px-2 py-0.5 rounded font-mono" x-text="lbl"></span>
+                    </template>
+                </template>
+                <a href="/settings" class="text-blue-400 hover:text-blue-300 underline ml-auto font-bold">Edit in Settings</a>
+            </div>
+        </div>
+
+        <!-- Live Step-by-Step Progress Card -->
+        <div x-show="run.running || (run.phase && run.phase !== 'idle')"
+             class="bg-gray-800 border rounded-lg shadow-lg p-4 sm:p-5 mb-6"
+             :class="run.phase === 'error' ? 'border-red-500/60' : (run.phase === 'done' ? 'border-emerald-500/60' : 'border-blue-500/50')">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full"
+                          :class="run.running ? 'bg-blue-400 animate-pulse' : (run.phase === 'done' ? 'bg-emerald-400' : (run.phase === 'error' ? 'bg-red-400' : 'bg-amber-400'))"></span>
+                    <h3 class="text-sm font-bold uppercase tracking-wider text-white"
+                        x-text="run.running ? 'Backtest In Progress' : ('Last Run: ' + (run.phase || '').toUpperCase())"></h3>
+                    <span class="font-mono text-xs text-gray-400" x-show="run.start_date && run.end_date" x-text="'(' + run.start_date + ' → ' + run.end_date + ')'"></span>
+                </div>
+                <div class="flex items-center gap-3 font-mono text-xs">
+                    <span class="text-gray-400" x-show="elapsedText()" x-text="'Elapsed: ' + elapsedText()"></span>
+                    <span class="font-bold"
+                          :class="run.phase === 'error' ? 'text-red-400' : (run.phase === 'done' ? 'text-emerald-400' : 'text-blue-400')"
+                          x-text="Number(run.overall_pct || 0).toFixed(1) + '%'"></span>
+                </div>
+            </div>
+
+            <div class="w-full h-2.5 bg-gray-900 rounded-full overflow-hidden mb-4 border border-gray-700">
+                <div class="h-full transition-all duration-300"
+                     :class="run.phase === 'error' ? 'bg-red-500' : (run.phase === 'done' ? 'bg-emerald-500' : 'bg-blue-500')"
+                     :style="'width: ' + Math.max(0, Math.min(100, Number(run.overall_pct || 0))) + '%'"></div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+                <template x-for="(step, idx) in progressSteps()" :key="step.key">
+                    <div class="rounded-lg border px-3 py-2 text-xs transition" :class="stepBoxClass(step.state)">
+                        <div class="flex items-center justify-between gap-1 font-bold">
+                            <span x-text="(idx + 1) + '. ' + step.label"></span>
+                            <span class="font-mono text-[10px] uppercase" x-text="stepBadge(step.state)"></span>
+                        </div>
+                        <p class="font-mono text-[10px] mt-0.5 opacity-80" x-text="stepDetail(step.key)"></p>
+                    </div>
+                </template>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-gray-300 bg-gray-900/70 rounded px-3 py-2 border border-gray-700/80">
+                <span class="truncate" x-text="run.stage_message || run.last_error || 'Working...'"></span>
+                <div class="flex items-center gap-3 flex-shrink-0" x-show="run.dl_fetched || run.dl_cached || run.dl_failed">
+                    <span class="text-blue-400" x-text="'Fetched: ' + (run.dl_fetched || 0)"></span>
+                    <span class="text-emerald-400" x-text="'Cached: ' + (run.dl_cached || 0)"></span>
+                    <span :class="(run.dl_failed || 0) > 0 ? 'text-red-400' : 'text-gray-500'" x-text="'Failed: ' + (run.dl_failed || 0)"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Paper Performance KPI Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 mb-6 sm:mb-8">
+            <div class="bg-gray-800 p-4 sm:p-6 rounded-lg shadow-lg border-l-4 border-amber-500">
+                <p class="text-gray-400 text-xs uppercase">Simulated Paper Equity</p>
+                <h2 class="text-2xl sm:text-3xl font-mono text-amber-400" x-text="m ? formatMoney(m.paper_balance) : '—'"></h2>
+                <p class="text-xs font-mono text-gray-400 mt-1" x-text="m ? ('Start ' + formatMoney(m.start_paper)) : 'No run yet'"></p>
+            </div>
+
+            <div class="bg-gray-800 p-4 sm:p-6 rounded-lg shadow-lg border-l-4 border-green-500">
+                <p class="text-gray-400 text-xs uppercase">Net P&amp;L / Return</p>
+                <h2 class="text-2xl sm:text-3xl font-mono"
+                    :class="m && m.paper_result >= 0 ? 'text-green-400' : (m ? 'text-red-400' : 'text-gray-500')"
+                    x-text="m ? formatSignedUsd(m.paper_result) : '—'"></h2>
+                <p class="text-xs font-mono mt-1"
+                   :class="m && m.paper_return_pct >= 0 ? 'text-green-400' : (m ? 'text-red-400' : 'text-gray-500')"
+                   x-text="m ? (formatSignedPct(m.paper_return_pct) + ' · ' + formatSignedPct(m.paper_per_dollar * 100) + ' per $1') : 'No run yet'"></p>
+            </div>
+
+            <div class="bg-gray-800 p-4 sm:p-6 rounded-lg shadow-lg border-l-4 border-blue-500">
+                <p class="text-gray-400 text-xs uppercase">Win Rate &amp; Profit Factor</p>
+                <h2 class="text-2xl sm:text-3xl font-mono text-blue-400" x-text="m ? (m.paper_win_rate.toFixed(1) + '%') : '—'"></h2>
+                <p class="text-xs font-mono text-gray-400 mt-1" x-text="m ? (m.paper_bets + ' bets · PF ' + m.paper_bd.profit_factor.toFixed(2)) : 'No trades yet'"></p>
+            </div>
+
+            <div class="bg-gray-800 p-4 sm:p-6 rounded-lg shadow-lg border-l-4 border-purple-500">
+                <p class="text-gray-400 text-xs uppercase">Max Drawdown &amp; Sharpe</p>
+                <h2 class="text-2xl sm:text-3xl font-mono text-purple-400" x-text="m ? ('-' + m.paper_eq.max_dd_pct.toFixed(2) + '%') : '—'"></h2>
+                <p class="text-xs font-mono text-gray-400 mt-1" x-text="m ? ('Sharpe ' + m.paper_eq.sharpe.toFixed(2) + ' · Peak ' + formatMoney(m.paper_eq.peak)) : 'Awaiting simulation'"></p>
+            </div>
+        </div>
+
+        <!-- Warnings -->
+        <div x-show="results.warnings && results.warnings.length" class="space-y-2 mb-6">
+            <template x-for="(w, idx) in (results.warnings || [])" :key="idx">
+                <div class="bg-amber-900/30 border border-amber-500/40 rounded-lg px-4 py-2 text-xs text-amber-200" x-text="'[!] ' + w"></div>
+            </template>
+        </div>
+
+        <!-- Main Tabbed Panel -->
+        <div class="bg-gray-800 rounded-lg shadow-lg overflow-hidden mb-8">
+            <div class="flex bg-gray-700 overflow-x-auto">
+                <button type="button" @click="tab = 'summary'" :class="tab === 'summary' ? 'bg-gray-800 text-blue-400' : 'text-gray-400 hover:text-white'" class="px-4 sm:px-6 py-3 font-bold uppercase text-[10px] sm:text-sm transition flex-shrink-0 cursor-pointer">Summary</button>
+                <button type="button" @click="tab = 'toggles'" :class="tab === 'toggles' ? 'bg-gray-800 text-purple-400' : 'text-gray-400 hover:text-white'" class="px-4 sm:px-6 py-3 font-bold uppercase text-[10px] sm:text-sm transition flex-shrink-0 cursor-pointer" x-text="'Per-Toggle Results (' + (results.toggle_comparison?.total ?? 0) + ')'"></button>
+                <button type="button" @click="tab = 'trades'" :class="tab === 'trades' ? 'bg-gray-800 text-blue-400' : 'text-gray-400 hover:text-white'" class="px-4 sm:px-6 py-3 font-bold uppercase text-[10px] sm:text-sm transition flex-shrink-0 cursor-pointer" x-text="'Trades (' + (results.trades?.total ?? 0) + ')'"></button>
+                <button type="button" @click="tab = 'orders'" :class="tab === 'orders' ? 'bg-gray-800 text-blue-400' : 'text-gray-400 hover:text-white'" class="px-4 sm:px-6 py-3 font-bold uppercase text-[10px] sm:text-sm transition flex-shrink-0 cursor-pointer">Orders &amp; Fills</button>
+                <button type="button" @click="tab = 'downloads'; loadFiles()" :class="tab === 'downloads' ? 'bg-gray-800 text-blue-400' : 'text-gray-400 hover:text-white'" class="px-4 sm:px-6 py-3 font-bold uppercase text-[10px] sm:text-sm transition flex-shrink-0 cursor-pointer">Downloads</button>
+                <button type="button" @click="tab = 'logs'; refreshLogs()" :class="tab === 'logs' ? 'bg-gray-800 text-blue-400' : 'text-gray-400 hover:text-white'" class="px-4 sm:px-6 py-3 font-bold uppercase text-[10px] sm:text-sm transition flex-shrink-0 cursor-pointer">Console Log</button>
+            </div>
+
+            <div class="p-4 sm:p-6">
+                <!-- SUMMARY TAB -->
+                <div x-show="tab === 'summary'" class="space-y-6">
+                    <div x-show="!m" class="text-center py-12 text-gray-400">
+                        <p class="text-lg font-bold text-gray-300 mb-2">No backtest results yet</p>
+                        <p class="text-sm">Pick your UTC dates above, check your toggles on <a href="/settings" class="text-blue-400 underline hover:text-blue-300">Settings</a>, and click <strong class="text-green-400">Start Backtest</strong>.</p>
+                    </div>
+
+                    <template x-if="m">
+                        <div class="space-y-6">
+                            <!-- Pure SVG Paper Equity Curve -->
+                            <div x-show="results.equity_curve && results.equity_curve.length > 1" class="bg-gray-900/60 border border-gray-700 rounded-lg p-4">
+                                <div class="flex flex-wrap justify-between items-center mb-3 gap-2">
+                                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300">Paper Equity Curve</h3>
+                                    <span class="text-[11px] font-mono text-gray-400" x-text="'Range: ' + formatMoney(chartRange().min) + ' – ' + formatMoney(chartRange().max)"></span>
+                                </div>
+                                <svg viewBox="0 0 800 200" class="w-full h-48 overflow-visible" preserveAspectRatio="none">
+                                    <line x1="0" y1="0" x2="800" y2="0" stroke="#374151" stroke-width="1" stroke-dasharray="4 4"></line>
+                                    <line x1="0" y1="100" x2="800" y2="100" stroke="#374151" stroke-width="1" stroke-dasharray="4 4"></line>
+                                    <line x1="0" y1="200" x2="800" y2="200" stroke="#374151" stroke-width="1"></line>
+                                    <polyline fill="none" stroke="#fbbf24" stroke-width="2" :points="equityPolyline('paper_equity')"></polyline>
+                                </svg>
+                            </div>
+
+                            <!-- Integrity & Stats -->
+                            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                <div class="bg-gray-900/50 border border-gray-700 rounded-lg p-4">
+                                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300 border-b border-gray-700 pb-2 mb-3">Integrity Checks</h3>
+                                    <div class="space-y-2 text-xs font-mono">
+                                        <div class="flex justify-between"><span class="text-gray-400">Runtime Error</span><span :class="m.error ? 'text-red-400' : 'text-emerald-400'" x-text="m.error || 'None'"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Network Escape Attempts</span><span :class="m.network_tries === 0 ? 'text-emerald-400' : 'text-red-400'" x-text="m.network_tries"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Unanswered Requests</span><span :class="m.unanswered_requests === 0 ? 'text-emerald-400' : 'text-red-400'" x-text="m.unanswered_requests"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Settled Against Market</span><span class="text-white" x-text="m.settled_against_market"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Loader Refusals</span><span :class="(m.loader_refusals || []).length === 0 ? 'text-emerald-400' : 'text-amber-400'" x-text="(m.loader_refusals || []).length"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Unhandled Dead Tasks</span><span :class="(m.tasks_that_died || []).length === 0 ? 'text-emerald-400' : 'text-red-400'" x-text="(m.tasks_that_died || []).length"></span></div>
+                                    </div>
+                                </div>
+
+                                <div class="bg-gray-900/50 border border-gray-700 rounded-lg p-4">
+                                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300 border-b border-gray-700 pb-2 mb-3">Paper Execution Stats</h3>
+                                    <div class="space-y-2 text-xs font-mono">
+                                        <div class="flex justify-between"><span class="text-gray-400">Start Balance</span><span x-text="formatMoney(m.start_paper)"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">End Balance</span><span class="text-amber-300" x-text="formatMoney(m.paper_balance)"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Bets / Won</span><span x-text="m.paper_bets + ' / ' + m.paper_won"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Result per $1 Staked</span><span x-text="formatSignedPct(m.paper_per_dollar * 100)"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Avg Win / Loss</span><span x-text="'+$' + m.paper_bd.avg_win.toFixed(2) + ' / -$' + m.paper_bd.avg_loss.toFixed(2)"></span></div>
+                                        <div class="flex justify-between"><span class="text-gray-400">Win/Loss Ratio</span><span x-text="m.paper_bd.wl_ratio.toFixed(2)"></span></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Breakdown Tables -->
+                            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                <template x-for="grp in breakdownSections()" :key="grp.key">
+                                    <div class="bg-gray-900/50 border border-gray-700 rounded-lg p-4">
+                                        <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300 border-b border-gray-700 pb-2 mb-3" x-text="grp.title"></h3>
+                                        <div class="overflow-x-auto">
+                                            <table class="w-full text-xs font-mono">
+                                                <thead>
+                                                    <tr class="text-gray-400 border-b border-gray-700">
+                                                        <th class="text-left py-1.5">Bucket</th>
+                                                        <th class="text-right py-1.5">Trades</th>
+                                                        <th class="text-right py-1.5">WR</th>
+                                                        <th class="text-right py-1.5">P&amp;L</th>
+                                                        <th class="text-right py-1.5">ROI</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody class="divide-y divide-gray-800">
+                                                    <template x-for="[bucket, stats] in Object.entries(grp.data)" :key="bucket">
+                                                        <tr>
+                                                            <td class="py-1.5 text-gray-200" x-text="bucket"></td>
+                                                            <td class="text-right" x-text="stats.trades"></td>
+                                                            <td class="text-right" x-text="stats.win_rate.toFixed(1) + '%'"></td>
+                                                            <td class="text-right" :class="stats.pnl >= 0 ? 'text-green-400' : 'text-red-400'" x-text="formatSignedUsd(stats.pnl)"></td>
+                                                            <td class="text-right" :class="stats.roi_pct >= 0 ? 'text-green-400' : 'text-red-400'" x-text="formatSignedPct(stats.roi_pct)"></td>
+                                                        </tr>
+                                                    </template>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+
+                            <!-- Day Rank -->
+                            <div x-show="results.day_rank && results.day_rank.rows && results.day_rank.rows.length" class="bg-gray-900/50 border border-gray-700 rounded-lg p-4">
+                                <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300 border-b border-gray-700 pb-2 mb-3">Day / Span Ranking</h3>
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-xs font-mono">
+                                        <thead>
+                                            <tr class="text-gray-400 border-b border-gray-700">
+                                                <template x-for="col in tableColumns(results.day_rank.rows)" :key="col">
+                                                    <th class="text-left py-1.5 pr-3 whitespace-nowrap" x-text="col"></th>
+                                                </template>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-gray-800">
+                                            <template x-for="(row, ridx) in results.day_rank.rows" :key="ridx">
+                                                <tr>
+                                                    <template x-for="col in tableColumns(results.day_rank.rows)" :key="col">
+                                                        <td class="py-1.5 pr-3 whitespace-nowrap text-gray-200" x-text="cellText(row[col])"></td>
+                                                    </template>
+                                                </tr>
+                                            </template>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+
+                <!-- PER-TOGGLE RESULTS TAB -->
+                <div x-show="tab === 'toggles'">
+                    <div class="flex flex-wrap justify-between items-center mb-4 gap-2">
+                        <div>
+                            <h3 class="text-lg font-bold text-purple-300">Per-Toggle Results</h3>
+                            <p class="text-xs text-gray-400">When <strong>Use All Toggles at Once</strong> is enabled in Settings, every toggle runs separately against the Baseline so you can see exactly what each toggle did.</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button type="button" @click="downloadFile('toggle_comparison_csv')" :disabled="!fileExists('toggle_comparison_csv')"
+                                    class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-purple-600 hover:bg-purple-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                Download CSV
+                            </button>
+                            <button type="button" @click="downloadFile('toggle_comparison_md')" :disabled="!fileExists('toggle_comparison_md')"
+                                    class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                Download Report
+                            </button>
+                        </div>
+                    </div>
+
+                    <div x-show="!(results.toggle_comparison?.rows || []).length" class="text-center py-10 text-gray-500 text-sm">
+                        No per-toggle comparison yet. Tick <strong>Use All Toggles at Once</strong> in <a href="/settings" class="text-blue-400 underline">Settings</a> and click Start Backtest.
+                    </div>
+
+                    <div x-show="(results.toggle_comparison?.rows || []).length" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <template x-for="(row, idx) in (results.toggle_comparison?.rows || [])" :key="idx">
+                            <div class="bg-gray-900/70 border rounded-lg p-4 space-y-2"
+                                 :class="row.Toggle_Key === 'baseline' ? 'border-amber-500/60' : (Number(row.Delta_PnL_vs_Base) > 0 ? 'border-emerald-500/50' : (Number(row.Delta_PnL_vs_Base) < 0 ? 'border-red-500/40' : 'border-gray-700'))">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <p class="text-[10px] uppercase font-bold tracking-wider text-gray-400" x-text="row.Group"></p>
+                                        <h4 class="text-sm font-bold text-white truncate" x-text="row.Label"></h4>
+                                        <p class="text-[11px] font-mono text-blue-400 truncate" x-text="row.Toggle_Key"></p>
+                                    </div>
+                                    <span class="px-2 py-0.5 rounded font-mono text-[10px] font-bold flex-shrink-0"
+                                          :class="row.Toggle_Key === 'baseline' ? 'bg-amber-900/70 text-amber-300' : 'bg-gray-800 text-gray-300 border border-gray-700'"
+                                          x-text="row.Change"></span>
+                                </div>
+
+                                <template x-if="row.Error">
+                                    <p class="text-xs font-mono text-red-400" x-text="'ERROR: ' + row.Error"></p>
+                                </template>
+
+                                <template x-if="!row.Error">
+                                    <div class="grid grid-cols-3 gap-2 pt-2 border-t border-gray-800 text-xs font-mono">
+                                        <div>
+                                            <p class="text-[10px] text-gray-500 uppercase">Net P&amp;L</p>
+                                            <p :class="Number(row.Paper_PnL_USD) >= 0 ? 'text-green-400 font-bold' : 'text-red-400 font-bold'" x-text="formatSignedUsd(row.Paper_PnL_USD)"></p>
+                                        </div>
+                                        <div>
+                                            <p class="text-[10px] text-gray-500 uppercase">vs Base</p>
+                                            <p :class="row.Toggle_Key === 'baseline' ? 'text-gray-500' : (Number(row.Delta_PnL_vs_Base) > 0 ? 'text-emerald-400 font-bold' : (Number(row.Delta_PnL_vs_Base) < 0 ? 'text-red-400 font-bold' : 'text-gray-400'))"
+                                               x-text="row.Toggle_Key === 'baseline' ? '—' : formatSignedUsd(row.Delta_PnL_vs_Base)"></p>
+                                        </div>
+                                        <div>
+                                            <p class="text-[10px] text-gray-500 uppercase">Bets / WR</p>
+                                            <p class="text-gray-200" x-text="row.Bets + ' / ' + Number(row.WinRate_Pct || 0).toFixed(1) + '%'"></p>
+                                        </div>
+                                        <div>
+                                            <p class="text-[10px] text-gray-500 uppercase">Profit Factor</p>
+                                            <p class="text-gray-200" x-text="Number(row.Profit_Factor || 0).toFixed(2)"></p>
+                                        </div>
+                                        <div>
+                                            <p class="text-[10px] text-gray-500 uppercase">Max DD</p>
+                                            <p class="text-purple-300" x-text="'-' + Number(row.Max_DD_Pct || 0).toFixed(2) + '%'"></p>
+                                        </div>
+                                        <div>
+                                            <p class="text-[10px] text-gray-500 uppercase">Integrity</p>
+                                            <p :class="(Number(row.Network_Tries || 0) === 0 && Number(row.Unanswered || 0) === 0) ? 'text-emerald-400' : 'text-amber-400'"
+                                               x-text="(Number(row.Network_Tries || 0) === 0 && Number(row.Unanswered || 0) === 0) ? 'OK' : 'CHECK'"></p>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </div>
+
+                <!-- TRADES TAB -->
+                <div x-show="tab === 'trades'">
+                    <div class="flex flex-wrap justify-between items-center mb-4 gap-2">
+                        <div>
+                            <h3 class="text-lg font-bold">Paper Trades</h3>
+                            <p class="text-xs text-gray-400 font-mono" x-text="'Showing ' + (results.trades?.showing ?? 0) + ' of ' + (results.trades?.total ?? 0) + ' rows'"></p>
+                        </div>
+                        <button type="button" @click="downloadFile('trades_csv')" :disabled="!fileExists('trades_csv')"
+                                class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                            Download trades.csv
+                        </button>
+                    </div>
+                    <div x-show="!(results.trades?.rows || []).length" class="text-center py-10 text-gray-500 text-sm">No trades exported yet.</div>
+                    <div x-show="(results.trades?.rows || []).length" class="overflow-x-auto max-h-[520px] border border-gray-700 rounded-lg">
+                        <table class="w-full text-xs font-mono">
+                            <thead class="bg-gray-700 text-gray-200 sticky top-0">
+                                <tr>
+                                    <template x-for="col in tradeColumns()" :key="col">
+                                        <th class="text-left px-3 py-2 whitespace-nowrap" x-text="col"></th>
+                                    </template>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-800">
+                                <template x-for="(row, idx) in (results.trades?.rows || [])" :key="idx">
+                                    <tr class="hover:bg-gray-700/40">
+                                        <template x-for="col in tradeColumns()" :key="col">
+                                            <td class="px-3 py-1.5 whitespace-nowrap" :class="cellClass(col, row[col])" x-text="cellText(row[col])"></td>
+                                        </template>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- ORDERS & FILLS TAB -->
+                <div x-show="tab === 'orders'" class="space-y-6">
+                    <div>
+                        <div class="flex flex-wrap justify-between items-center mb-3 gap-2">
+                            <h3 class="text-lg font-bold">Orders (<span x-text="results.orders?.total ?? 0"></span>)</h3>
+                            <button type="button" @click="downloadFile('orders_csv')" :disabled="!fileExists('orders_csv')"
+                                    class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                Download orders.csv
+                            </button>
+                        </div>
+                        <div x-show="!(results.orders?.rows || []).length" class="text-gray-500 text-sm py-4">No orders exported yet.</div>
+                        <div x-show="(results.orders?.rows || []).length" class="overflow-x-auto max-h-72 border border-gray-700 rounded-lg">
+                            <table class="w-full text-xs font-mono">
+                                <thead class="bg-gray-700 text-gray-200 sticky top-0">
+                                    <tr>
+                                        <template x-for="col in tableColumns(results.orders.rows)" :key="col">
+                                            <th class="text-left px-3 py-2 whitespace-nowrap" x-text="col"></th>
+                                        </template>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-gray-800">
+                                    <template x-for="(row, idx) in (results.orders?.rows || [])" :key="idx">
+                                        <tr class="hover:bg-gray-700/40">
+                                            <template x-for="col in tableColumns(results.orders.rows)" :key="col">
+                                                <td class="px-3 py-1.5 whitespace-nowrap text-gray-200" x-text="cellText(row[col])"></td>
+                                            </template>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="flex flex-wrap justify-between items-center mb-3 gap-2">
+                            <h3 class="text-lg font-bold">Fills (<span x-text="results.fills?.total ?? 0"></span>)</h3>
+                            <button type="button" @click="downloadFile('fills_csv')" :disabled="!fileExists('fills_csv')"
+                                    class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                Download fills.csv
+                            </button>
+                        </div>
+                        <div x-show="!(results.fills?.rows || []).length" class="text-gray-500 text-sm py-4">No fills exported yet.</div>
+                        <div x-show="(results.fills?.rows || []).length" class="overflow-x-auto max-h-72 border border-gray-700 rounded-lg">
+                            <table class="w-full text-xs font-mono">
+                                <thead class="bg-gray-700 text-gray-200 sticky top-0">
+                                    <tr>
+                                        <template x-for="col in tableColumns(results.fills.rows)" :key="col">
+                                            <th class="text-left px-3 py-2 whitespace-nowrap" x-text="col"></th>
+                                        </template>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-gray-800">
+                                    <template x-for="(row, idx) in (results.fills?.rows || [])" :key="idx">
+                                        <tr class="hover:bg-gray-700/40">
+                                            <template x-for="col in tableColumns(results.fills.rows)" :key="col">
+                                                <td class="px-3 py-1.5 whitespace-nowrap text-gray-200" x-text="cellText(row[col])"></td>
+                                            </template>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- DOWNLOADS TAB -->
+                <div x-show="tab === 'downloads'" class="space-y-6">
+                    <div class="flex flex-wrap justify-between items-center gap-2">
+                        <div>
+                            <h3 class="text-lg font-bold">Download Data &amp; Results</h3>
+                            <p class="text-xs text-gray-400">Fixed server-side allow-list. Only generated artifacts inside <span class="font-mono">results/</span> and <span class="font-mono">data/</span> can be downloaded.</p>
+                        </div>
+                        <button type="button" @click="loadFiles()" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-xs font-bold uppercase cursor-pointer">Refresh List</button>
+                    </div>
+
+                    <template x-for="grp in downloadGroups()" :key="grp.id">
+                        <div>
+                            <h4 class="text-xs font-bold uppercase tracking-wider text-gray-400 mb-2" x-text="grp.title"></h4>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                <template x-for="f in grp.items" :key="f.key">
+                                    <button type="button" @click="downloadFile(f.key)" :disabled="!f.exists"
+                                            :class="f.exists ? 'bg-gray-900 hover:bg-gray-700 border-blue-500/40 text-white cursor-pointer' : 'bg-gray-900/40 border-gray-800 text-gray-500 cursor-not-allowed'"
+                                            class="border rounded-lg p-3 text-left transition flex flex-col gap-1">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="font-bold text-xs truncate" x-text="f.label"></span>
+                                            <span class="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded"
+                                                  :class="f.exists ? 'bg-blue-900/70 text-blue-300' : 'bg-gray-800 text-gray-500'"
+                                                  x-text="f.exists ? 'Download' : 'None yet'"></span>
+                                        </div>
+                                        <div class="font-mono text-[11px] text-gray-400 flex items-center justify-between">
+                                            <span class="truncate" x-text="f.name"></span>
+                                            <span x-show="f.exists" x-text="formatBytes(f.size) + (f.rows != null ? ' · ' + f.rows + (f.group === 'data' || f.group === 'bundles' ? ' files' : ' rows') : '')"></span>
+                                        </div>
+                                    </button>
+                                </template>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+
+                <!-- CONSOLE LOG TAB -->
+                <div x-show="tab === 'logs'">
+                    <div class="flex flex-wrap justify-between items-center mb-3 gap-2">
+                        <div class="flex items-center gap-2">
+                            <h3 class="text-lg font-bold">Backtest Console Log</h3>
+                            <span x-show="run.running" class="bg-emerald-900/70 border border-emerald-500/50 text-emerald-300 px-2 py-0.5 rounded font-mono text-[10px] font-bold uppercase animate-pulse">LIVE</span>
+                            <span class="font-mono text-xs text-gray-400" x-text="logs.length + ' lines'"></span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <label class="flex items-center gap-1.5 text-xs text-gray-300 bg-gray-700/70 px-2.5 py-1.5 rounded cursor-pointer select-none">
+                                <input type="checkbox" x-model="autoScrollLogs" class="w-3.5 h-3.5 rounded accent-blue-500">
+                                <span>Auto-scroll</span>
+                            </label>
+                            <button type="button" @click="refreshLogs()" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-xs font-bold uppercase cursor-pointer">Refresh</button>
+                            <button type="button" @click="downloadLogs()" :disabled="!logs.length" class="bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 px-3 py-1.5 rounded text-xs font-bold uppercase cursor-pointer">Save .log</button>
+                        </div>
+                    </div>
+                    <div x-ref="logBox" class="bg-black border border-gray-700 rounded-lg p-4 font-mono text-xs h-96 overflow-y-auto space-y-0.5">
+                        <div x-show="!logs.length" class="text-gray-500">No log lines yet. Start a backtest to stream real-time progress.</div>
+                        <template x-for="(line, idx) in logs" :key="idx">
+                            <div :class="logLineClass(line)" class="whitespace-pre-wrap break-words" x-text="line"></div>
+                        </template>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Error / Missing Settings Popup Modal -->
+    <div x-show="errorModal.open"
+         class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+         @keydown.escape.window="closeErrorModal()">
+        <div @click.away="closeErrorModal()"
+             class="bg-gray-800 border border-red-500/70 rounded-xl shadow-2xl max-w-lg w-full overflow-hidden">
+            <div class="bg-red-950/60 border-b border-red-500/40 px-5 py-4 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5">
+                    <span class="w-7 h-7 rounded-full bg-red-600/30 border border-red-500 text-red-300 flex items-center justify-center font-bold text-sm">!</span>
+                    <h3 class="text-base font-bold text-red-200" x-text="errorModal.title || 'Cannot Start Backtest'"></h3>
+                </div>
+                <button type="button" @click="closeErrorModal()" class="text-gray-400 hover:text-white text-lg leading-none cursor-pointer">&times;</button>
+            </div>
+            <div class="p-5 space-y-3 max-h-[65vh] overflow-y-auto">
+                <p class="text-xs text-gray-300" x-show="errorModal.summary" x-text="errorModal.summary"></p>
+                <template x-for="(issue, idx) in errorModal.issues" :key="idx">
+                    <div class="bg-gray-900/80 border border-gray-700 rounded-lg p-3 space-y-1.5">
+                        <p class="text-sm font-bold text-red-300" x-text="issue.title"></p>
+                        <p class="text-xs text-gray-300" x-text="issue.message"></p>
+                        <pre x-show="issue.hint"
+                             class="bg-black border border-gray-700/80 rounded px-2.5 py-2 text-[11px] font-mono text-amber-300 whitespace-pre-wrap break-words"
+                             x-text="issue.hint"></pre>
+                    </div>
+                </template>
+            </div>
+            <div class="bg-gray-900/70 border-t border-gray-700 px-5 py-3 flex items-center justify-end gap-2">
+                <a href="/settings" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded-lg text-xs font-bold uppercase transition">Open Settings</a>
+                <button type="button" @click="closeErrorModal()" class="bg-red-600 hover:bg-red-500 text-white px-4 py-2 rounded-lg text-xs font-bold uppercase transition cursor-pointer">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function getCsrfToken() {
+            const el = document.querySelector('meta[name="csrf-token"]');
+            return el ? el.getAttribute('content') || '' : '';
+        }
+
+        function backtestDashboard() {
+            return {
+                tab: 'summary',
+                busy: false,
+                cfg: {},
+                checks: { telonex_key_set: false, bot_ok: false, data_cache: { exists: false } },
+                run: { running: false, phase: 'idle', last_error: null, stage_done: 0, stage_total: 0, stage_pct: 0, overall_pct: 0, stage_message: '', dl_fetched: 0, dl_cached: 0, dl_failed: 0, stages: {} },
+                runForm: { start_date: '', end_date: '' },
+                datesInitialized: false,
+                errorModal: { open: false, title: '', summary: '', issues: [] },
+                results: { has_results: false, has_toggle_comparison: false, metrics: null, warnings: [], equity_curve: [], toggle_comparison: { rows: [], total: 0 }, trades: { rows: [], total: 0, showing: 0 }, orders: { rows: [], total: 0 }, fills: { rows: [], total: 0 }, day_rank: { rows: [], total: 0 } },
+                files: [],
+                logs: [],
+                autoScrollLogs: true,
+                banner: { text: '', type: 'info' },
+                _timer: null,
+                _nowTick: Date.now(),
+
+                get m() {
+                    const sm = this.results.metrics;
+                    return (sm && sm.paper_balance !== undefined) ? sm : null;
+                },
+
+                async init() {
+                    await this.refreshAll();
+                    if (this.results.has_toggle_comparison) {
+                        this.tab = 'toggles';
+                    }
+                    this._schedulePoll();
+                },
+
+                _schedulePoll() {
+                    if (this._timer) clearTimeout(this._timer);
+                    const delay = this.run.running ? 1000 : 2500;
+                    this._timer = setTimeout(async () => {
+                        await this.pollTick();
+                        this._schedulePoll();
+                    }, delay);
+                },
+
+                async pollTick() {
+                    this._nowTick = Date.now();
+                    const prevRunning = this.run.running;
+                    await this.loadStatus();
+                    if (this.run.running || this.tab === 'logs') await this.refreshLogs();
+                    if (prevRunning && !this.run.running) {
+                        await this.loadResults();
+                        await this.loadFiles();
+                        if (this.run.phase === 'done') {
+                            if (this.results.has_toggle_comparison) this.tab = 'toggles';
+                            this.showBanner('Backtest finished. Results and downloads are ready.', 'ok');
+                        } else if (this.run.phase === 'error') {
+                            this.openErrorModal('Backtest Failed', this.run.stage_message || 'The simulation stopped with an error.', [
+                                { title: 'Runtime Error', message: this.run.last_error || 'See Console Log for details.', hint: 'Check Console Log tab for full output.' }
+                            ]);
+                        }
+                    }
+                },
+
+                async refreshAll() {
+                    await Promise.all([this.loadStatus(), this.loadResults(), this.loadFiles(), this.refreshLogs()]);
+                },
+
+                async loadStatus() {
+                    try {
+                        const res = await fetch('/api/status');
+                        if (!res.ok) return;
+                        const d = await res.json();
+                        this.cfg = d.config || {};
+                        this.checks = d.checks || {};
+                        this.run = d.run || { running: false, phase: 'idle', stages: {} };
+                        if (!this.datesInitialized) {
+                            this.runForm.start_date = this.cfg.start_date || '';
+                            this.runForm.end_date = this.cfg.end_date || '';
+                            this.datesInitialized = true;
+                        }
+                    } catch (e) {}
+                },
+
+                async loadResults() {
+                    try {
+                        const res = await fetch('/api/results');
+                        if (!res.ok) return;
+                        this.results = await res.json();
+                    } catch (e) {}
+                },
+
+                async loadFiles() {
+                    try {
+                        const res = await fetch('/api/files');
+                        if (!res.ok) return;
+                        this.files = await res.json();
+                    } catch (e) {}
+                },
+
+                async refreshLogs() {
+                    try {
+                        const res = await fetch('/api/logs');
+                        if (!res.ok) return;
+                        const lines = await res.json();
+                        if (Array.isArray(lines)) {
+                            const changed = lines.length !== this.logs.length || (lines.length && lines[lines.length - 1] !== this.logs[this.logs.length - 1]);
+                            this.logs = lines;
+                            if (changed && this.autoScrollLogs) {
+                                this.$nextTick(() => {
+                                    const box = this.$refs.logBox;
+                                    if (box) box.scrollTop = box.scrollHeight;
+                                });
+                            }
+                        }
+                    } catch (e) {}
+                },
+
+                async startRun() {
+                    this.busy = true;
+                    this.banner.text = '';
+                    const localIssues = [];
+                    if (!this.runForm.start_date) localIssues.push({ field: 'start_date', title: 'Start Date missing', message: 'Please pick a Start Date (UTC) before starting.', hint: '' });
+                    if (!this.runForm.end_date) localIssues.push({ field: 'end_date', title: 'End Date missing', message: 'Please pick an End Date (UTC) before starting.', hint: '' });
+                    if (this.runForm.start_date && this.runForm.end_date && this.runForm.end_date <= this.runForm.start_date) {
+                        localIssues.push({ field: 'date_range', title: 'Invalid Date Range', message: 'End Date must be after Start Date (UTC, exclusive).', hint: 'Example: 2026-12-09 to 2026-12-10 runs 1 full day.' });
+                    }
+                    if (localIssues.length) {
+                        this.busy = false;
+                        this.openErrorModal('Missing or Invalid Settings', 'Fix the items below and click Start Backtest again.', localIssues);
+                        return;
+                    }
+                    try {
+                        const res = await fetch('/api/run', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                            body: JSON.stringify({ start_date: this.runForm.start_date, end_date: this.runForm.end_date })
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                            const issues = Array.isArray(data.issues) && data.issues.length ? data.issues : [{ title: 'Could not start backtest', message: data.detail || 'Check Settings and retry.', hint: '' }];
+                            this.openErrorModal('Cannot Start Backtest', data.detail || 'One or more required settings are missing.', issues);
+                            return;
+                        }
+                        this.run = data.run || this.run;
+                        this.cfg.start_date = this.runForm.start_date;
+                        this.cfg.end_date = this.runForm.end_date;
+                        this.tab = 'logs';
+                        this._schedulePoll();
+                    } catch (e) {
+                        this.openErrorModal('Connection Error', 'Could not reach the local dashboard server.', [
+                            { title: 'Request failed', message: 'Make sure python main.py is still running in your terminal.', hint: '' }
+                        ]);
+                    } finally {
+                        this.busy = false;
+                    }
+                },
+
+                async stopRun() {
+                    this.busy = true;
+                    try {
+                        const res = await fetch('/api/stop', { method: 'POST', headers: { 'X-CSRF-Token': getCsrfToken() } });
+                        const data = await res.json();
+                        this.showBanner(data.message || 'Stop requested.', 'info');
+                    } catch (e) {
+                        this.showBanner('Could not send stop request.', 'error');
+                    } finally {
+                        this.busy = false;
+                    }
+                },
+
+                openErrorModal(title, summary, issues) {
+                    this.errorModal = { open: true, title: String(title || 'Cannot Start Backtest'), summary: String(summary || ''), issues: Array.isArray(issues) ? issues : [] };
+                },
+
+                closeErrorModal() { this.errorModal.open = false; },
+
+                progressSteps() {
+                    const st = (this.run && this.run.stages) || {};
+                    return [
+                        { key: 'downloading', label: 'Download Data', state: st.downloading || 'pending' },
+                        { key: 'preparing', label: 'Prepare Arrays', state: st.preparing || 'pending' },
+                        { key: 'running', label: 'Run Simulation', state: st.running || 'pending' },
+                        { key: 'exporting', label: 'Export Results', state: st.exporting || 'pending' },
+                    ];
+                },
+
+                stepBoxClass(state) {
+                    if (state === 'done') return 'bg-emerald-950/50 border-emerald-500/50 text-emerald-300';
+                    if (state === 'active') return 'bg-blue-950/60 border-blue-400 text-blue-200';
+                    if (state === 'error') return 'bg-red-950/60 border-red-500 text-red-300';
+                    return 'bg-gray-900/50 border-gray-700 text-gray-500';
+                },
+
+                stepBadge(state) {
+                    if (state === 'done') return 'Done';
+                    if (state === 'active') return 'Active';
+                    if (state === 'error') return 'Error';
+                    return 'Wait';
+                },
+
+                stepDetail(key) {
+                    const st = (this.run && this.run.stages) || {};
+                    if (this.run.phase === key && this.run.stage_total > 0) {
+                        if (key === 'running' && this.run.stage_total === 100 && !this.cfg.use_all_toggles) {
+                            return Number(this.run.stage_pct || 0).toFixed(0) + '% simulated';
+                        }
+                        return this.run.stage_done + '/' + this.run.stage_total + ' (' + Number(this.run.stage_pct || 0).toFixed(0) + '%)';
+                    }
+                    if (key === 'downloading' && (this.run.dl_fetched || this.run.dl_cached)) return this.run.dl_fetched + ' fetched · ' + this.run.dl_cached + ' cached';
+                    if (st[key] === 'done') return 'Complete';
+                    if (st[key] === 'active') return 'Working...';
+                    if (st[key] === 'error') return 'Failed';
+                    return 'Pending';
+                },
+
+                elapsedText() {
+                    if (!this.run || !this.run.started_at) return '';
+                    const t0 = Date.parse(this.run.started_at);
+                    if (isNaN(t0)) return '';
+                    const t1 = this.run.finished_at ? Date.parse(this.run.finished_at) : this._nowTick;
+                    const sec = Math.max(0, Math.floor((t1 - t0) / 1000));
+                    return Math.floor(sec / 60) + 'm ' + String(sec % 60).padStart(2, '0') + 's';
+                },
+
+                fileExists(key) {
+                    const item = this.files.find(f => f.key === key);
+                    return !!(item && item.exists);
+                },
+
+                downloadFile(key) {
+                    if (!this.fileExists(key)) return;
+                    window.location.href = '/api/download/' + encodeURIComponent(key);
+                },
+
+                async downloadLogs() {
+                    let lines = this.logs;
+                    try {
+                        const res = await fetch('/api/logs?full=true');
+                        if (res.ok) lines = await res.json();
+                    } catch (e) {}
+                    if (!lines || !lines.length) return;
+                    const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'backtest-console-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.log';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                },
+
+                showBanner(text, type) { this.banner = { text: String(text || ''), type: type || 'info' }; },
+
+                breakdownSections() {
+                    if (!this.m) return [];
+                    const bd = this.m.paper_bd || {};
+                    return [
+                        { key: 'side', title: 'Side Breakdown (UP vs DOWN)', data: bd.side || {} },
+                        { key: 'kind', title: 'Strategy / Bet Kind', data: bd.kind || {} },
+                        { key: 'session', title: 'UTC Session Breakdown', data: bd.session || {} },
+                        { key: 'timing', title: 'Entry Timing Breakdown', data: bd.timing || {} },
+                    ].filter(d => Object.keys(d.data).length > 0);
+                },
+
+                downloadGroups() {
+                    return [
+                        { id: 'bundles', title: 'Full Bundles (.zip)' },
+                        { id: 'reports', title: 'Markdown Reports' },
+                        { id: 'results', title: 'CSV / JSON / Logs' },
+                        { id: 'data', title: 'Market Data Cache' },
+                    ].map(g => ({ id: g.id, title: g.title, items: this.files.filter(f => f.group === g.id) })).filter(g => g.items.length > 0);
+                },
+
+                chartRange() {
+                    const vals = (this.results.equity_curve || []).map(p => p.paper_equity).filter(v => typeof v === 'number');
+                    if (!vals.length) return { min: 0, max: 1 };
+                    const min = Math.min(...vals), max = Math.max(...vals);
+                    return { min, max: max === min ? min + 1 : max };
+                },
+
+                equityPolyline(field) {
+                    const pts = this.results.equity_curve || [];
+                    if (pts.length < 2) return '';
+                    const r = this.chartRange(), span = r.max - r.min || 1;
+                    return pts.map((p, i) => ((i / (pts.length - 1)) * 800).toFixed(1) + ',' + (192 - (((typeof p[field] === 'number' ? p[field] : r.min) - r.min) / span) * 184).toFixed(1)).join(' ');
+                },
+
+                tableColumns(rows) { return (rows && rows.length) ? Object.keys(rows[0]).slice(0, 14) : []; },
+
+                tradeColumns() {
+                    const rows = (this.results.trades && this.results.trades.rows) || [];
+                    if (!rows.length) return [];
+                    const avail = Object.keys(rows[0]);
+                    const pref = ['market_slug', 'side', 'opened_by', 'status', 'paper_entry_price', 'paper_amount_usd', 'paper_profit_loss', 'resolution', 'entry_time', 'exit_time'];
+                    const ordered = pref.filter(c => avail.includes(c));
+                    return ordered.length ? ordered : avail.slice(0, 12);
+                },
+
+                cellText(val) { return (val === null || val === undefined || val === '') ? '—' : String(val); },
+
+                cellClass(col, val) {
+                    const k = String(col).toLowerCase();
+                    if (k.includes('profit') || k.includes('pnl') || k.includes('return') || k.includes('roi')) {
+                        const n = Number(val);
+                        if (!isNaN(n)) return n > 0 ? 'text-green-400' : (n < 0 ? 'text-red-400' : 'text-gray-300');
+                    }
+                    if (k === 'side') {
+                        const s = String(val).toUpperCase();
+                        return s === 'UP' ? 'text-green-400 font-bold' : (s === 'DOWN' ? 'text-red-400 font-bold' : 'text-gray-300');
+                    }
+                    return 'text-gray-200';
+                },
+
+                logLineClass(line) {
+                    const s = String(line || '');
+                    if (s.includes('ERROR') || s.includes('[!]') || s.includes('FAIL') || s.includes('Terminated')) return 'text-red-400';
+                    if (s.includes('[OK]') || s.includes('complete') || s.includes('Finished ') || s.includes('finished')) return 'text-emerald-400';
+                    if (s.includes('WARN') || s.includes('Stop requested')) return 'text-amber-300';
+                    if (s.includes('[Data]')) return 'text-cyan-300';
+                    if (s.includes('[FastSweep]')) return 'text-purple-300';
+                    if (s.includes('[Sim]') || s.includes('[Toggles]')) return 'text-blue-300';
+                    return 'text-gray-300';
+                },
+
+                formatMoney(val) {
+                    const n = Number(val);
+                    return isNaN(n) ? '—' : '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                },
+
+                formatSignedUsd(val) {
+                    const n = Number(val);
+                    return isNaN(n) ? '—' : (n >= 0 ? '+$' : '-$') + Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                },
+
+                formatSignedPct(val) {
+                    const n = Number(val);
+                    return isNaN(n) ? '—' : (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
+                },
+
+                formatBytes(bytes) {
+                    const n = Number(bytes || 0);
+                    if (n < 1024) return n + ' B';
+                    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+                    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+                },
+            };
+        }
+    </script>
+</body>
+</html>

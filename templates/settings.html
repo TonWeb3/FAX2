@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>Backtest Settings - GTD-main</title>
+    <script>
+        const _origWarn = console.warn;
+        console.warn = function(...args) {
+            if (args[0] && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
+            _origWarn.apply(console, args);
+        };
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+    <style>
+        [x-cloak] { display: none !important; }
+        .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen p-4 sm:p-8" x-data="settingsPage()" x-init="load()" x-cloak>
+    <div class="max-w-4xl mx-auto">
+        <!-- Header -->
+        <header class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 sm:mb-8 gap-4">
+            <h1 class="text-2xl sm:text-3xl font-bold text-blue-400">Backtest Settings</h1>
+            <div class="flex items-center gap-2">
+                <span :class="telonexKeySet ? 'bg-emerald-900/70 text-emerald-300 border-emerald-500/50' : 'bg-amber-900/70 text-amber-300 border-amber-500/50'"
+                      class="border px-2.5 py-1 rounded font-mono text-[11px] font-bold"
+                      x-text="'Telonex Key: ' + (telonexKeySet ? 'SET' : 'NOT SET')"></span>
+                <a href="/" class="bg-gray-800 hover:bg-gray-700 border border-gray-700 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition">← Dashboard</a>
+            </div>
+        </header>
+
+        <!-- Inline Status Banner -->
+        <div x-show="banner.text"
+             :class="banner.type === 'error' ? 'bg-red-900/50 border-red-500 text-red-200' : 'bg-emerald-900/50 border-emerald-500 text-emerald-200'"
+             class="border rounded-lg px-4 py-3 mb-6 text-sm flex items-center justify-between gap-4">
+            <span x-text="banner.text"></span>
+            <button type="button" @click="banner.text = ''" class="text-xs font-bold uppercase opacity-80 hover:opacity-100 cursor-pointer">Dismiss</button>
+        </div>
+
+        <form @submit.prevent="save()" class="space-y-6">
+            <!-- 1. Master Toggle Card: Use All Toggles at Once -->
+            <div class="bg-gray-800 p-5 sm:p-6 rounded-lg shadow-lg border-l-4 border-purple-500">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <h2 class="text-lg sm:text-xl font-bold text-purple-300">Use All Toggles at Once</h2>
+                            <span x-show="form.use_all_toggles"
+                                  class="bg-purple-900/80 text-purple-200 border border-purple-400/50 px-2 py-0.5 rounded font-mono text-[10px] font-black uppercase">ACTIVE</span>
+                        </div>
+                        <p class="text-xs text-gray-400 mt-1">
+                            When ticked, individual toggles below are ghosted and the backtest runs <strong>Baseline + each toggle separately</strong>, showing what every toggle did on its own in the <strong>Per-Toggle Results</strong> tab.
+                        </p>
+                    </div>
+                    <label class="inline-flex items-center gap-3 cursor-pointer flex-shrink-0 bg-gray-900/70 border border-purple-500/40 px-4 py-3 rounded-lg hover:bg-gray-900 transition">
+                        <input type="checkbox" x-model="form.use_all_toggles"
+                               class="w-5 h-5 rounded accent-purple-500 cursor-pointer">
+                        <span class="font-bold text-sm" x-text="form.use_all_toggles ? 'Test Each Separately' : 'Use Selected'"></span>
+                    </label>
+                </div>
+
+                <div x-show="conflictNotes.length" class="mt-4 pt-3 border-t border-gray-700/80 space-y-1">
+                    <p class="text-[11px] font-bold uppercase tracking-wider text-amber-400">Notes</p>
+                    <template x-for="(note, idx) in conflictNotes" :key="idx">
+                        <p class="text-xs text-gray-400" x-text="'• ' + note"></p>
+                    </template>
+                </div>
+            </div>
+
+            <!-- 2. Backtest Run Configuration (right under Use All Toggles at Once) -->
+            <div class="bg-gray-800 p-5 sm:p-6 rounded-lg shadow-lg border-l-4 border-blue-500 space-y-5">
+                <div class="border-b border-gray-700 pb-3">
+                    <h2 class="text-lg sm:text-xl font-bold">Backtest Run Configuration</h2>
+                    <p class="text-xs text-gray-400 mt-0.5">Simulated paper-only execution against real Telonex market data.</p>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Start Date (UTC)</label>
+                        <input type="date" x-model="form.settings.start_date" required
+                               class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">End Date (UTC, exclusive)</label>
+                        <input type="date" x-model="form.settings.end_date" required
+                               class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Timeframe</label>
+                        <select x-model.number="form.settings.timeframe"
+                                class="w-full bg-gray-700 border-none rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500">
+                            <option :value="15">15 Minutes</option>
+                            <option :value="5">5 Minutes</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Order Type</label>
+                        <select x-model="form.settings.order_type"
+                                class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                            <option value="FAK">FAK (Fill-And-Kill)</option>
+                            <option value="FOK">FOK (Fill-Or-Kill)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Starting Balance ($)</label>
+                        <input type="number" step="0.01" min="1" x-model.number="form.settings.initial_balance"
+                               class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Parallel Workers</label>
+                        <input type="number" min="1" max="32" x-model.number="form.settings.workers"
+                               class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Simulation Engine</label>
+                        <select x-model="form.settings.engine_mode"
+                                class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                            <option value="exact">Exact Replay (100% strategy_main.py)</option>
+                            <option value="fast">Fast Sweep (Vectorized GPU/CPU — 100x+ faster)</option>
+                        </select>
+                    </div>
+                    <div class="flex items-end">
+                        <label class="w-full flex items-center gap-3 bg-gray-900/70 border border-gray-700 rounded-lg px-3 py-3 cursor-pointer hover:bg-gray-700/60 transition">
+                            <input type="checkbox" x-model="form.settings.parallel_days" class="w-4 h-4 rounded accent-blue-500">
+                            <div class="min-w-0">
+                                <span class="block text-xs font-bold text-gray-100">Parallel Day Splitting</span>
+                                <span class="block text-[10px] text-gray-400">Multi-day Exact runs split 1 day per worker</span>
+                            </div>
+                        </label>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Risk Type</label>
+                        <select x-model="form.settings.risk_type"
+                                class="w-full bg-gray-700 border-none rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500">
+                            <option value="percent">Percent of Balance (%)</option>
+                            <option value="fixed">Fixed Stake ($)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Risk Value</label>
+                        <input type="number" step="0.1" min="0.1" x-model.number="form.settings.risk_value"
+                               class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Seed</label>
+                        <input type="number" min="0" x-model.number="form.settings.seed"
+                               class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                    </div>
+                </div>
+
+                <div class="border-t border-gray-700 pt-4 space-y-4">
+                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300">Telonex API Key &amp; Data Options</h3>
+
+                    <!-- Telonex API Key (saved directly to config.json under telonex.api_key) -->
+                    <div class="bg-gray-900/70 border border-gray-700 rounded-lg p-4 space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <label for="telonex-api-key" class="text-xs uppercase font-bold text-gray-300">Telonex API Key (<span class="font-mono">config.json</span>)</label>
+                            <span class="font-mono text-[11px] px-2 py-0.5 rounded border"
+                                  :class="telonexKeySet ? 'bg-emerald-900/60 text-emerald-300 border-emerald-500/40' : 'bg-amber-900/60 text-amber-300 border-amber-500/40'"
+                                  x-text="telonexKeySet ? ('SET ' + (telonexKeyHint || '') + ' (' + telonexKeySource + ')') : 'NOT SET'"></span>
+                        </div>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <input id="telonex-api-key" type="password" autocomplete="off" spellcheck="false"
+                                   x-model="apiKeyInput"
+                                   :placeholder="telonexKeySet ? 'Enter a new key to replace the current key' : 'Paste your Telonex API key'"
+                                   class="flex-1 bg-gray-700 border-none rounded-lg px-3 py-2.5 text-sm text-white font-mono focus:ring-2 focus:ring-blue-500">
+                            <button type="button" @click="saveApiKey()" :disabled="keySaving || !apiKeyInput.trim()"
+                                    class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 rounded-lg text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+                                    x-text="keySaving ? 'Saving…' : 'Save Key'"></button>
+                            <button type="button" @click="clearApiKey()" :disabled="keySaving || !telonexKeySet"
+                                    class="bg-gray-700 hover:bg-red-600/80 disabled:opacity-40 disabled:cursor-not-allowed px-4 py-2.5 rounded-lg text-xs font-bold uppercase tracking-wider transition cursor-pointer">
+                                Clear
+                            </button>
+                        </div>
+                        <p class="text-[11px] text-gray-400">
+                            Saves directly to <span class="font-mono text-gray-300">config.json</span> (<span class="font-mono text-gray-300">telonex.api_key</span>). Never logged or returned in full to the browser.
+                        </p>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div>
+                            <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Order Book</label>
+                            <select x-model="form.settings.telonex_book"
+                                    class="w-full bg-gray-700 border-none rounded-lg p-3 text-white text-xs font-mono focus:ring-2 focus:ring-blue-500">
+                                <option value="book_snapshot_full">book_snapshot_full</option>
+                                <option value="book_snapshot_top_of_book">book_snapshot_top_of_book</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Binance Source</label>
+                            <select x-model="form.settings.telonex_binance"
+                                    class="w-full bg-gray-700 border-none rounded-lg p-3 text-white text-xs font-mono focus:ring-2 focus:ring-blue-500">
+                                <option value="telonex">telonex</option>
+                                <option value="public">public (Binance Vision)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Quotes</label>
+                            <select x-model="form.settings.telonex_quotes"
+                                    class="w-full bg-gray-700 border-none rounded-lg p-3 text-white text-xs font-mono focus:ring-2 focus:ring-blue-500">
+                                <option value="all">all (every update)</option>
+                                <option value="changes">changes (price changes only — faster)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Book Levels (0 = all)</label>
+                            <input type="number" min="0" max="200" x-model.number="form.settings.telonex_levels"
+                                   class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-blue-500">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. Individual Trading Toggles (Ghosted when Use All Toggles at Once is ticked) -->
+            <div class="space-y-4">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-sm font-bold uppercase tracking-wider text-gray-400">Trading Strategy Toggles</h2>
+                    <span class="text-xs font-mono"
+                          :class="form.use_all_toggles ? 'text-purple-400' : 'text-blue-400'"
+                          x-text="form.use_all_toggles ? 'Ghosted — each toggle runs separately' : (enabledCount() + '/' + totalCount() + ' ON')"></span>
+                </div>
+
+                <template x-for="group in toggleGroups" :key="group.id">
+                    <div :class="accentBorder(group.accent)"
+                         class="bg-gray-800 p-5 sm:p-6 rounded-lg shadow-lg border-l-4">
+                        <div class="border-b border-gray-700 pb-3 mb-4 flex items-center justify-between gap-2">
+                            <div>
+                                <h3 class="text-lg font-bold text-white" x-text="group.title"></h3>
+                                <p class="text-xs text-gray-400 mt-0.5" x-text="group.subtitle"></p>
+                            </div>
+                            <span x-show="form.use_all_toggles" class="text-[10px] font-mono uppercase bg-gray-900 px-2 py-0.5 rounded text-purple-300 border border-purple-500/30">Tested Separately</span>
+                        </div>
+
+                        <div :class="form.use_all_toggles ? 'opacity-40 pointer-events-none select-none' : ''"
+                             :aria-disabled="form.use_all_toggles ? 'true' : 'false'"
+                             class="grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200">
+                            <template x-for="t in group.toggles" :key="t.key">
+                                <label :class="form.use_all_toggles ? 'cursor-not-allowed' : (isConflictGhosted(t.key) ? 'opacity-40 pointer-events-none select-none cursor-not-allowed' : 'cursor-pointer hover:bg-gray-700/60')"
+                                       :aria-disabled="isToggleGhost(t.key) ? 'true' : 'false'"
+                                       class="flex items-start gap-3 bg-gray-900/60 border border-gray-700/80 rounded-lg p-3 transition">
+                                    <input type="checkbox"
+                                           :checked="!!form.toggles[t.key]"
+                                           :disabled="isToggleGhost(t.key)"
+                                           @change="onToggleChange(t.key, $event.target.checked)"
+                                           class="mt-0.5 w-4 h-4 rounded accent-blue-500 disabled:cursor-not-allowed">
+                                    <div class="min-w-0">
+                                        <div class="flex items-center gap-2 flex-wrap">
+                                            <span class="text-sm font-bold text-gray-100" x-text="t.label"></span>
+                                            <span x-show="!form.use_all_toggles && isConflictGhosted(t.key)"
+                                                  class="text-[10px] font-mono uppercase bg-gray-800 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded">
+                                                Blocked by conflict
+                                            </span>
+                                        </div>
+                                        <p class="text-[11px] font-mono text-blue-400/90 mt-0.5" x-text="t.key"></p>
+                                        <p class="text-xs text-gray-400 mt-0.5" x-text="t.desc"></p>
+                                    </div>
+                                </label>
+                            </template>
+                        </div>
+
+                        <!-- Underdog Take-Profit / Stop-Loss Inputs (ghosted when tp_sl_enabled is OFF in individual mode) -->
+                        <div x-show="group.id === 'underdog'"
+                             :class="isUnderdogTpSlGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                             :aria-disabled="isUnderdogTpSlGhost() ? 'true' : 'false'"
+                             class="mt-4 pt-4 border-t border-gray-700 space-y-3 transition-opacity duration-200">
+                            <p class="text-xs text-gray-400">
+                                Thresholds used when <span class="font-mono text-blue-400">underdog.tp_sl_enabled</span> is ON (always editable in <strong>Use All Toggles at Once</strong>).
+                            </p>
+                            <p x-show="!form.use_all_toggles && form.toggles['underdog.tp_sl_enabled'] && !form.toggles['underdog.enabled']"
+                               class="text-[11px] font-mono text-amber-300 bg-amber-900/30 border border-amber-500/40 rounded px-2.5 py-1.5">
+                                Note: in GTD-main, TP/SL only runs when <span class="font-bold">underdog.enabled</span> is also ON.
+                            </p>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Take-Profit (¢)</label>
+                                    <input type="number" step="0.5" min="0" max="99"
+                                           :disabled="isUnderdogTpSlGhost()"
+                                           x-model.number="form.settings.underdog_take_profit_cents"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-purple-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">Default 25¢ exit target (5–99¢, or <strong>0 = off</strong>)</p>
+                                </div>
+                                <div>
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Stop-Loss (%)</label>
+                                    <input type="number" step="1" min="0" max="100"
+                                           :disabled="isUnderdogTpSlGhost()"
+                                           x-model.number="form.settings.underdog_stop_loss_pct"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-purple-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">Default 50% of stake (5–100%, or <strong>0 = off</strong>)</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Flip Protection Threshold Inputs (ghosted when flip.enabled is OFF in individual mode) -->
+                        <div x-show="group.id === 'flip'"
+                             :class="isFlipGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                             :aria-disabled="isFlipGhost() ? 'true' : 'false'"
+                             class="mt-4 pt-4 border-t border-gray-700 space-y-3 transition-opacity duration-200">
+                            <p class="text-xs text-gray-400">
+                                Thresholds used when <span class="font-mono text-blue-400">flip.enabled</span> is ON (always editable in <strong>Use All Toggles at Once</strong>).
+                            </p>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Min Conviction (0.0 – 1.0)</label>
+                                    <input type="number" step="0.01" min="0" max="1"
+                                           :disabled="isFlipGhost()"
+                                           x-model.number="form.settings.flip_min_conviction"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-amber-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">Default 0.80 (80% probability required to flip)</p>
+                                </div>
+                                <div>
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Min Minutes Left</label>
+                                    <input type="number" step="0.5" min="0" max="60"
+                                           :disabled="isFlipGhost()"
+                                           x-model.number="form.settings.flip_min_minutes_left"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-amber-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">Default 9.0 min remaining in the window</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Halt & Daily Stop-Loss Threshold Inputs (each ghosted when its own toggle is OFF in individual mode) -->
+                        <div x-show="group.id === 'halt'" class="mt-4 pt-4 border-t border-gray-700 space-y-3">
+                            <p class="text-xs text-gray-400">
+                                Each setting unlocks when its toggle is ON (always editable in <strong>Use All Toggles at Once</strong>). Set optional circuit breaker limits to <span class="font-mono text-gray-200">0</span> to disable them.
+                            </p>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                <div :class="isDailySlGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                                     :aria-disabled="isDailySlGhost() ? 'true' : 'false'"
+                                     class="transition-opacity duration-200">
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Daily Stop-Loss (%)</label>
+                                    <input type="number" step="0.5" min="0" max="100"
+                                           :disabled="isDailySlGhost()"
+                                           x-model.number="form.settings.halt_daily_stoploss_pct"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">Default 20% drop from UTC start-of-day balance</p>
+                                </div>
+                                <div :class="isHaltGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                                     :aria-disabled="isHaltGhost() ? 'true' : 'false'"
+                                     class="transition-opacity duration-200">
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Max Daily Loss ($)</label>
+                                    <input type="number" step="1" min="0"
+                                           :disabled="isHaltGhost()"
+                                           x-model.number="form.settings.halt_max_daily_loss_usd"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">0 = disabled (circuit breaker)</p>
+                                </div>
+                                <div :class="isHaltGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                                     :aria-disabled="isHaltGhost() ? 'true' : 'false'"
+                                     class="transition-opacity duration-200">
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Max Drawdown (%)</label>
+                                    <input type="number" step="0.5" min="0" max="100"
+                                           :disabled="isHaltGhost()"
+                                           x-model.number="form.settings.halt_max_drawdown_pct"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">0 = disabled (circuit breaker)</p>
+                                </div>
+                                <div :class="isHaltGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                                     :aria-disabled="isHaltGhost() ? 'true' : 'false'"
+                                     class="transition-opacity duration-200">
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Max Consecutive Losses</label>
+                                    <input type="number" step="1" min="0" max="1000"
+                                           :disabled="isHaltGhost()"
+                                           x-model.number="form.settings.halt_max_consecutive_losses"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">0 = disabled (circuit breaker)</p>
+                                </div>
+                                <div :class="isHaltGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                                     :aria-disabled="isHaltGhost() ? 'true' : 'false'"
+                                     class="transition-opacity duration-200">
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Cooldown (minutes)</label>
+                                    <input type="number" step="1" min="1" max="10080"
+                                           :disabled="isHaltGhost()"
+                                           x-model.number="form.settings.halt_cooldown_minutes"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">Default 60 min pause after halt</p>
+                                </div>
+                                <div :class="isHaltGhost() ? 'opacity-40 pointer-events-none select-none' : ''"
+                                     :aria-disabled="isHaltGhost() ? 'true' : 'false'"
+                                     class="transition-opacity duration-200">
+                                    <label class="block text-xs uppercase font-bold text-gray-400 mb-1">Max Open Exposure ($)</label>
+                                    <input type="number" step="1" min="0"
+                                           :disabled="isHaltGhost()"
+                                           x-model.number="form.settings.halt_max_open_usd"
+                                           class="w-full bg-gray-700 border-none rounded-lg p-3 text-white font-mono focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed">
+                                    <p class="text-[10px] text-gray-500 mt-1">0 = disabled (circuit breaker)</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </template>
+            </div>
+
+            <!-- Applied Fixes (from NEW audit) -->
+            <div class="bg-gray-800 p-6 rounded-xl border border-emerald-500/30 shadow-lg space-y-4">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                        <h2 class="text-lg font-bold text-emerald-400">Applied Fixes (Paper &amp; Data)</h2>
+                        <p class="text-xs text-gray-400 mt-0.5">Active fixes ported from the 28 Dec research audit into POB's backtester. Live-only order/approval mends are excluded because POB is paper-only.</p>
+                    </div>
+                    <span class="px-2.5 py-1 rounded bg-emerald-900/40 text-emerald-300 border border-emerald-500/40 font-mono text-xs font-bold">11 Active</span>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">fetch_data_mend</div>
+                            <p class="text-gray-400 mt-0.5">Rebuilds feed on changed raw files and clears stand-in oracle ticks when real oracle files arrive.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">underdog_bets <span class="text-gray-500 font-normal">(Bug 6a)</span></div>
+                            <p class="text-gray-400 mt-0.5">Prevents the long-shot engine from swallowing underdog entries when Underdog is enabled.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">underdog_exits <span class="text-gray-500 font-normal">(Bug 6b)</span></div>
+                            <p class="text-gray-400 mt-0.5">TP/SL also watches tick-triggered underdog entries (<span class="font-mono">event_entry_*</span>).</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">like_with_like <span class="text-gray-500 font-normal">(Bug 18)</span></div>
+                            <p class="text-gray-400 mt-0.5">Long shots and underdog compare basis-adjusted spot to Polymarket strike.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">needs_candles <span class="text-gray-500 font-normal">(Bug 20)</span></div>
+                            <p class="text-gray-400 mt-0.5">Returns 50% (and skips entries) when volatility is missing instead of 0%/100%.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">zero_is_off <span class="text-gray-500 font-normal">(Bug 23)</span></div>
+                            <p class="text-gray-400 mt-0.5">Setting Underdog TP or SL to <span class="font-mono">0</span> disables it instead of reverting to defaults.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">losing_streak <span class="text-gray-500 font-normal">(Bug 5)</span></div>
+                            <p class="text-gray-400 mt-0.5">Consecutive-loss halt still fires when a drawdown limit is also configured.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">fresh_spot <span class="text-gray-500 font-normal">(Bug 11)</span></div>
+                            <p class="text-gray-400 mt-0.5">Long shots skip stale Binance spot older than 5 seconds.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">maker_on_paper <span class="text-gray-500 font-normal">(Bug 19)</span></div>
+                            <p class="text-gray-400 mt-0.5"><span class="font-mono">longshot.live: false</span> keeps maker bids on paper too.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">signals_limit <span class="text-gray-500 font-normal">(Bug 17)</span></div>
+                            <p class="text-gray-400 mt-0.5">Rotates <span class="font-mono">logs/signals.csv</span> to <span class="font-mono">signals_old.csv</span> at 50 MB.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                    <div class="bg-gray-900/60 border border-gray-700 rounded-lg p-3 flex items-start justify-between gap-3">
+                        <div>
+                            <div class="font-mono font-bold text-white">paper_refill <span class="text-gray-500 font-normal">(Bug 31)</span></div>
+                            <p class="text-gray-400 mt-0.5">Logs when paper balance hits $0 and resets to starting balance.</p>
+                        </div>
+                        <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-900/50 text-emerald-300">ON</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Save Bar -->
+            <div class="flex flex-col sm:flex-row justify-between items-center gap-3 pb-6">
+                <p class="text-xs text-gray-500">Telonex API key is stored in <span class="font-mono text-gray-300">config.json</span> under <span class="font-mono text-gray-300">telonex.api_key</span>.</p>
+                <div class="flex items-center gap-3">
+                    <a href="/" class="bg-gray-700 hover:bg-gray-600 px-5 py-2.5 rounded-lg font-bold text-sm transition">Cancel</a>
+                    <button type="submit" :disabled="saving"
+                            class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 px-6 py-2.5 rounded-lg font-bold text-sm uppercase tracking-wider transition cursor-pointer"
+                            x-text="saving ? 'Saving…' : 'Save Settings'"></button>
+                </div>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        function getCsrfToken() {
+            const el = document.querySelector('meta[name="csrf-token"]');
+            return el ? el.getAttribute('content') || '' : '';
+        }
+
+        function settingsPage() {
+            return {
+                saving: false,
+                keySaving: false,
+                apiKeyInput: '',
+                telonexKeySet: false,
+                telonexKeySource: 'none',
+                telonexKeyHint: '',
+                toggleGroups: [],
+                conflictNotes: [],
+                banner: { text: '', type: 'ok' },
+                form: {
+                    use_all_toggles: false,
+                    toggles: {},
+                    settings: {
+                        order_type: 'FAK',
+                        timeframe: 15,
+                        start_date: '2026-12-09',
+                        end_date: '2026-12-10',
+                        initial_balance: 1000,
+                        risk_type: 'percent',
+                        risk_value: 10,
+                        workers: 4,
+                        engine_mode: 'exact',
+                        parallel_days: true,
+                        seed: 1,
+                        warmup_min: 20,
+                        tail_min: 20,
+                        telonex_book: 'book_snapshot_full',
+                        telonex_binance: 'telonex',
+                        telonex_quotes: 'all',
+                        telonex_levels: 0,
+                        telonex_no_trades: false,
+                        latency_settings: '',
+                        halt_daily_stoploss_pct: 20,
+                        halt_max_daily_loss_usd: 0,
+                        halt_max_drawdown_pct: 0,
+                        halt_max_consecutive_losses: 0,
+                        halt_cooldown_minutes: 60,
+                        halt_max_open_usd: 0,
+                        flip_min_conviction: 0.8,
+                        flip_min_minutes_left: 9,
+                        underdog_take_profit_cents: 25,
+                        underdog_stop_loss_pct: 50,
+                    }
+                },
+
+                async load() {
+                    try {
+                        const res = await fetch('/api/settings');
+                        if (!res.ok) {
+                            this.banner = { text: 'Failed to load settings.', type: 'error' };
+                            return;
+                        }
+                        const d = await res.json();
+                        this.toggleGroups = d.toggle_groups || [];
+                        this.conflictNotes = d.conflict_notes || [];
+                        this.telonexKeySet = !!d.telonex_key_set;
+                        this.telonexKeySource = d.telonex_key_source || 'none';
+                        this.telonexKeyHint = d.telonex_key_hint || '';
+                        this.form.use_all_toggles = !!d.use_all_toggles;
+                        this.form.toggles = Object.assign({}, d.toggles || {});
+                        this.form.settings = Object.assign({}, this.form.settings, d.settings || {});
+                    } catch (e) {
+                        this.banner = { text: 'Network error while loading settings.', type: 'error' };
+                    }
+                },
+
+                CONFLICTS: {
+                    'longshot.require_regular_trade': 'longshot.only_without_regular_trade',
+                    'longshot.only_without_regular_trade': 'longshot.require_regular_trade',
+                    'ev.parkinson_vol_enabled': 'ev.regime_vol_drift_enabled',
+                    'ev.regime_vol_drift_enabled': 'ev.parkinson_vol_enabled',
+                },
+
+                isConflictGhosted(key) {
+                    const other = this.CONFLICTS[key];
+                    return !!(other && this.form.toggles[other]);
+                },
+
+                isToggleGhost(key) {
+                    return !!this.form.use_all_toggles || this.isConflictGhosted(key);
+                },
+
+                isFlipGhost() {
+                    return !this.form.use_all_toggles && !this.form.toggles['flip.enabled'];
+                },
+
+                isUnderdogTpSlGhost() {
+                    return !this.form.use_all_toggles && !this.form.toggles['underdog.tp_sl_enabled'];
+                },
+
+                isDailySlGhost() {
+                    return !this.form.use_all_toggles && !this.form.toggles['halt.daily_stoploss_enabled'];
+                },
+
+                isHaltGhost() {
+                    return !this.form.use_all_toggles && !this.form.toggles['halt.enabled'];
+                },
+
+                onToggleChange(key, checked) {
+                    this.form.toggles[key] = !!checked;
+                    const other = this.CONFLICTS[key];
+                    if (checked && other) {
+                        this.form.toggles[other] = false;
+                    }
+                },
+
+                enabledCount() { return Object.values(this.form.toggles || {}).filter(Boolean).length; },
+                totalCount() { return this.toggleGroups.reduce((acc, g) => acc + (g.toggles || []).length, 0); },
+
+                accentBorder(accent) {
+                    return ({ blue: 'border-blue-500', purple: 'border-purple-500', amber: 'border-amber-500', emerald: 'border-emerald-500', red: 'border-red-500' })[accent] || 'border-gray-500';
+                },
+
+                async saveApiKey() {
+                    const key = String(this.apiKeyInput || '').trim();
+                    if (!key) return;
+                    this.keySaving = true;
+                    this.banner.text = '';
+                    try {
+                        const res = await fetch('/api/telonex-key', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                            body: JSON.stringify({ api_key: key, action: 'save' }),
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                            this.banner = { text: data.detail || 'Could not save Telonex API key.', type: 'error' };
+                            return;
+                        }
+                        this.apiKeyInput = '';
+                        this.telonexKeySet = !!data.is_set;
+                        this.telonexKeySource = data.source || 'config.json';
+                        this.telonexKeyHint = data.hint || '';
+                        this.banner = { text: 'Telonex API key saved to config.json.', type: 'ok' };
+                    } catch (e) {
+                        this.banner = { text: 'Request failed while saving Telonex API key.', type: 'error' };
+                    } finally {
+                        this.keySaving = false;
+                    }
+                },
+
+                async clearApiKey() {
+                    this.keySaving = true;
+                    this.banner.text = '';
+                    try {
+                        const res = await fetch('/api/telonex-key', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                            body: JSON.stringify({ api_key: '', action: 'clear' }),
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                            this.banner = { text: data.detail || 'Could not clear Telonex API key.', type: 'error' };
+                            return;
+                        }
+                        this.apiKeyInput = '';
+                        this.telonexKeySet = !!data.is_set;
+                        this.telonexKeySource = data.source || 'none';
+                        this.telonexKeyHint = data.hint || '';
+                        this.banner = { text: 'Telonex API key cleared from config.json.', type: 'ok' };
+                    } catch (e) {
+                        this.banner = { text: 'Request failed while clearing Telonex API key.', type: 'error' };
+                    } finally {
+                        this.keySaving = false;
+                    }
+                },
+
+                async save() {
+                    this.saving = true;
+                    this.banner.text = '';
+                    try {
+                        const s = this.form.settings;
+                        const payload = {
+                            use_all_toggles: !!this.form.use_all_toggles,
+                            toggles: Object.assign({}, this.form.toggles),
+                            order_type: s.order_type === 'FOK' ? 'FOK' : 'FAK',
+                            timeframe: Number(s.timeframe),
+                            start_date: s.start_date,
+                            end_date: s.end_date,
+                            initial_balance: Number(s.initial_balance),
+                            risk_type: s.risk_type,
+                            risk_value: Number(s.risk_value),
+                            workers: Number(s.workers),
+                            engine_mode: s.engine_mode === 'fast' ? 'fast' : 'exact',
+                            parallel_days: !!s.parallel_days,
+                            seed: Number(s.seed),
+                            warmup_min: Number(s.warmup_min),
+                            tail_min: Number(s.tail_min),
+                            telonex_book: s.telonex_book,
+                            telonex_binance: s.telonex_binance,
+                            telonex_quotes: s.telonex_quotes,
+                            telonex_levels: Number(s.telonex_levels),
+                            telonex_no_trades: !!s.telonex_no_trades,
+                            latency_settings: String(s.latency_settings || '').trim(),
+                            halt_daily_stoploss_pct: Number(s.halt_daily_stoploss_pct ?? 20),
+                            halt_max_daily_loss_usd: Number(s.halt_max_daily_loss_usd ?? 0),
+                            halt_max_drawdown_pct: Number(s.halt_max_drawdown_pct ?? 0),
+                            halt_max_consecutive_losses: Number(s.halt_max_consecutive_losses ?? 0),
+                            halt_cooldown_minutes: Number(s.halt_cooldown_minutes ?? 60),
+                            halt_max_open_usd: Number(s.halt_max_open_usd ?? 0),
+                            flip_min_conviction: Number(s.flip_min_conviction ?? 0.8),
+                            flip_min_minutes_left: Number(s.flip_min_minutes_left ?? 9),
+                            underdog_take_profit_cents: Number(s.underdog_take_profit_cents ?? 25),
+                            underdog_stop_loss_pct: Number(s.underdog_stop_loss_pct ?? 50),
+                        };
+                        const res = await fetch('/api/settings', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                            body: JSON.stringify(payload),
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                            this.banner = { text: data.detail || 'Validation failed while saving settings.', type: 'error' };
+                            return;
+                        }
+                        this.form.use_all_toggles = !!data.use_all_toggles;
+                        this.form.toggles = Object.assign({}, data.toggles || {});
+                        this.banner = {
+                            text: data.use_all_toggles
+                                ? 'Settings saved. Use All Toggles at Once is ON — each toggle will be tested separately against the baseline.'
+                                : 'Settings saved successfully.',
+                            type: 'ok',
+                        };
+                    } catch (e) {
+                        this.banner = { text: 'Request failed while saving settings.', type: 'error' };
+                    } finally {
+                        this.saving = false;
+                    }
+                },
+            };
+        }
+    </script>
+</body>
+</html>
