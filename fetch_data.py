@@ -571,13 +571,14 @@ class _DayBatchWriter:
                 tmp_path = os.path.join(folder, n + ".tmp.npy")
                 out_mm = open_memmap(tmp_path, mode="w+", dtype=out_dtype, shape=(total_n,))
                 if order is None:
-                    if old_n > 0:
-                        chunk = 1_000_000
-                        for i in range(0, old_n, chunk):
-                            out_mm[i:i + chunk] = old_maps[n][i:i + chunk]
                     chunk = 1_000_000
+                    if old_n > 0:
+                        for i in range(0, old_n, chunk):
+                            j = min(i + chunk, old_n)
+                            out_mm[i:j] = old_maps[n][i:j]
                     for i in range(0, new_n, chunk):
-                        out_mm[old_n + i:old_n + i + chunk] = new_maps[n][i:i + chunk]
+                        j = min(i + chunk, new_n)
+                        out_mm[old_n + i:old_n + j] = new_maps[n][i:j]
                 else:
                     if old_n > 0:
                         old_arr = np.asarray(old_maps[n], dtype=out_dtype)
