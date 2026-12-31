@@ -1280,7 +1280,7 @@ def run_fast_sweep(
     ])
     t_from = parse_time(start_utc)
     t_to = parse_time(end_utc)
-    feeds = sim_cfg
+    feeds = dict(sim_cfg.get("feeds") or {})
 
     if progress_cb is not None:
         progress_cb("running", 10, 100, f"Building vectorized feature arrays ({dev_label})...", {})

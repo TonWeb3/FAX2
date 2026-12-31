@@ -670,7 +670,7 @@ def chain_heard(spec, src, px, t_from, t_to, extra=None, marks=False):
         # (2.4) the stretches the socket is open (spec["up"]: [[opened, closed or None], ...]; none given: from "open" on, for
         # good): on each the bot asks as it opens and every every_s after; an answer that would come back after the socket
         # closed never comes; a log comes only while it is open
-        ups = spec.get("up") or [[float(spec["open"]), None]]
+        ups = spec.get("up") or [[float(spec.get("open", t_from)), None]]
         parts_at, open_m = [], np.zeros(len(seen), dtype=bool)
         for o_k, e_k in ups:
             o_k, e_k = float(o_k), (t_to + every if e_k is None else float(e_k))
