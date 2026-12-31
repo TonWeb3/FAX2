@@ -595,11 +595,15 @@ def _collect_run_metrics(name: str, run_dir: Path, config: Dict[str, Any], descr
 
 
 def _run_day_rank(run_dir: Path, out_csv: Path) -> str:
-    if not (run_dir / "equity.csv").is_file():
+    eq_path = run_dir / "equity.csv"
+    if not eq_path.is_file() or eq_path.stat().st_size == 0:
         return ""
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        sim_tools.day_rank_main(["--whole", str(run_dir), "--csv", str(out_csv)])
+    try:
+        with contextlib.redirect_stdout(buf):
+            sim_tools.day_rank_main(["--whole", str(run_dir), "--csv", str(out_csv)])
+    except (IndexError, ValueError, KeyError):
+        return ""
     return buf.getvalue().strip()
 
 

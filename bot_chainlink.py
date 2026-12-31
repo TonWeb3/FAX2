@@ -1,7 +1,10 @@
 import time
-from web3 import AsyncWeb3
+try:
+    from web3 import AsyncWeb3
+except ImportError:
+    AsyncWeb3 = None  # optional for offline paper backtesting
 from .config import settings
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 AGGREGATOR_ABI = [
     {"inputs": [], "name": "latestRoundData", "outputs": [{"internalType": "uint80", "name": "roundId", "type": "uint80"}, {"internalType": "int256", "name": "answer", "type": "int256"}, {"internalType": "uint256", "name": "startedAt", "type": "uint256"}, {"internalType": "uint256", "name": "updatedAt", "type": "uint256"}, {"internalType": "uint80", "name": "answeredInRound", "type": "uint80"}], "stateMutability": "view", "type": "function"},
@@ -12,7 +15,7 @@ class ChainlinkFetcher:
     def __init__(self):
         self.cached_decimals = None
         self._last_aggregator = None
-        self._w3_cache: Dict[str, AsyncWeb3] = {}
+        self._w3_cache: Dict[str, Any] = {}
         self.cached_result = {"price": None, "updatedAt": None, "source": "chainlink"}
         self.cached_fetched_at_ms = 0
         self.min_fetch_interval_ms = 2000
@@ -40,7 +43,7 @@ class ChainlinkFetcher:
             return self.cached_result
 
         rpcs = self.get_ordered_rpcs()
-        if not rpcs:
+        if not rpcs or AsyncWeb3 is None:
             return {"price": None, "updatedAt": None, "source": "missing_config"}
 
         aggregator_address = settings.get_aggregator(settings.SYMBOL)
