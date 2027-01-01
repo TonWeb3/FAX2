@@ -3506,27 +3506,91 @@ def _backfills(path):
         return 0
 
 
-def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=print):
+def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=print, progress_cb=None):
     """Features for every day that has a window in [t_from, t_to). Days already made are kept. Returns the folder.
     A day is built under the feed settings that touch it (day_feeds), in the folder those name, and linked into the
     folder of the whole set: a day no outage touches is the plain layout's day; a day the bot's start is long before is
     the day of a bot that has run all along; a day without a REST read of a candle list does not depend on what a
     read takes (or on the seed its spread is drawn from)."""
+    import threading
+    import time as _time
+
     out = folder(data, tf, opts, feeds)
     full = dict(DEFAULTS, **(opts or {}))
     rest = rest_canon(feeds.get("rest"))
 
-    def run(jobs):
+    def _say(msg):
+        say(msg)
+        if hasattr(_sys_ff.stdout, "flush"):
+            try:
+                _sys_ff.stdout.flush()
+            except Exception:
+                pass
+
+    def run(jobs, phase="features"):
         if not jobs:
             return
-        if workers > 1 and len(jobs) > 1:
-            import multiprocessing as mp
-            with mp.Pool(min(workers, len(jobs))) as pool:
-                res = list(pool.imap_unordered(_one, jobs))
-        else:
-            res = [_one(j) for j in jobs]
-        for day, n, err in sorted(res):
-            say(f"  features {day}: " + (f"{n[0]} windows, {n[1]:,} moments" if not err else f"FAILED ({err})"))
+        total_j = len(jobs)
+        t0 = _time.monotonic()
+        done_j = [0]
+        stop_hb = threading.Event()
+
+        def _hb():
+            while not stop_hb.wait(15.0):
+                el = _time.monotonic() - t0
+                msg = f"  [{phase}] Still building... {done_j[0]}/{total_j} done ({el:.0f}s elapsed)"
+                _say(msg)
+                if progress_cb is not None:
+                    try:
+                        progress_cb(done_j[0], total_j, msg)
+                    except Exception:
+                        pass
+
+        hb_thread = threading.Thread(target=_hb, daemon=True)
+        hb_thread.start()
+        try:
+            if workers > 1 and total_j > 1:
+                import multiprocessing as mp
+                _say(f"  [{phase}] Starting {total_j} jobs with spawn pool (workers={min(workers, total_j)}) ...")
+                ctx = mp.get_context("spawn")
+                with ctx.Pool(min(workers, total_j)) as pool:
+                    for day, n, err in pool.imap_unordered(_one, jobs):
+                        done_j[0] += 1
+                        el = _time.monotonic() - t0
+                        msg = (
+                            f"  [{phase} {done_j[0]}/{total_j}] {day}: "
+                            + (f"{n[0]} windows, {n[1]:,} moments" if not err else f"FAILED ({err})")
+                            + f" ({el:.1f}s)"
+                        )
+                        _say(msg)
+                        if progress_cb is not None:
+                            try:
+                                progress_cb(done_j[0], total_j, msg)
+                            except Exception:
+                                pass
+            else:
+                _say(f"  [{phase}] Running {total_j} jobs sequentially (workers=1) ...")
+                for j in jobs:
+                    day_hint = day_of(j[2])
+                    _say(f"  [{phase}] Working on {day_hint} ({done_j[0] + 1}/{total_j}) ...")
+                    day, n, err = _one(j)
+                    done_j[0] += 1
+                    el = _time.monotonic() - t0
+                    msg = (
+                        f"  [{phase} {done_j[0]}/{total_j}] {day}: "
+                        + (f"{n[0]} windows, {n[1]:,} moments" if not err else f"FAILED ({err})")
+                        + f" ({el:.1f}s)"
+                    )
+                    _say(msg)
+                    if progress_cb is not None:
+                        try:
+                            progress_cb(done_j[0], total_j, msg)
+                        except Exception:
+                            pass
+        finally:
+            stop_hb.set()
+            hb_thread.join(timeout=1.0)
+
     plan, jobs = [], []
     d0 = int(t_from // 86400) * 86400
     while d0 < t_to:
@@ -3537,7 +3601,9 @@ def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=
             jobs.append((data, tf, d0, fd, full, o1))
         plan.append((d0, name, fd, o1))
         d0 += 86400
-    run(jobs)
+    cached_n = len(plan) - len(jobs)
+    _say(f"  [features] Plan: {len(plan)} days total ({cached_n} cached, {len(jobs)} to build)")
+    run(jobs, phase="features")
     jobs, links = [], []
     for d0, name, fd, o1 in plan:                         # a day with a REST read of a candle list: under the read's own time
         final = o1
@@ -3548,7 +3614,9 @@ def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=
                 jobs.append((data, tf, d0, fd2, full, final))
         if os.path.abspath(final) != os.path.abspath(out):
             links.append((name, final))
-    run(jobs)
+    if jobs:
+        _say(f"  [features] Building {len(jobs)} backfill-adjusted day(s) ...")
+        run(jobs, phase="features-rest")
     for name, final in links:
         src, dst = os.path.abspath(os.path.join(final, name)), os.path.join(out, name)
         if os.path.exists(src):

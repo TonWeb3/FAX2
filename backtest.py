@@ -1268,7 +1268,14 @@ def run_fast_sweep(
     tf = int(config.get("timeframe", 15))
     workers = max(1, int(config.get("workers", 4)))
     start_bal = float(config.get("initial_balance", 1000.0))
-    dev_label = "GPU (CUDA)" if torch.cuda.is_available() else "CPU (PyTorch vectorized)"
+    if torch.cuda.is_available():
+        try:
+            gpu_name = torch.cuda.get_device_name(0)
+        except Exception:
+            gpu_name = "CUDA"
+        dev_label = f"GPU ({gpu_name})"
+    else:
+        dev_label = "CPU (PyTorch vectorized)"
 
     sim_cfg = S.load([], [
         f"run.data={json.dumps(str(data_dir))}",
@@ -1286,9 +1293,15 @@ def run_fast_sweep(
         progress_cb("running", 10, 100, f"Building vectorized feature arrays ({dev_label})...", {})
     t0_feat = time.monotonic()
     print(f"[FastSweep] Building feature arrays for {start_utc} -> {end_utc} ({tf}m, workers={workers}) on {dev_label} ...", flush=True)
+
+    def _feat_prog(done_j: int, total_j: int, msg: str) -> None:
+        if progress_cb is not None and total_j > 0:
+            pct = 10 + int(round(20.0 * done_j / total_j))
+            progress_cb("running", pct, 100, msg.strip(), {})
+
     feat_folder = fast_features.build(
         str(data_dir), tf, t_from, t_to, feeds,
-        opts=None, workers=workers, again=False, say=print,
+        opts=None, workers=workers, again=False, say=print, progress_cb=_feat_prog,
     )
     print(f"[FastSweep] Feature arrays ready in {time.monotonic() - t0_feat:.1f}s.", flush=True)
     if stop_check is not None and stop_check():
@@ -1321,12 +1334,15 @@ def run_fast_sweep(
 
     total_d = len(days_list)
     t0_sw = time.monotonic()
+    print(f"[FastSweep] Starting vectorized sweep: {total_d} days × {len(specs)} configs on {dev_label} ...", flush=True)
+    if progress_cb is not None:
+        progress_cb("running", 30, 100, f"[{dev_label}] Starting sweep ({total_d} days × {len(specs)} configs)...", {})
     for idx, day_name in enumerate(days_list, 1):
         if stop_check is not None and stop_check():
             raise InterruptedError("Stopped by user during fast sweep.")
         f = fast_features.load_day(feat_folder, day_name)
         sweep.run_day(f)
-        pct = 20 + int(round(75.0 * idx / total_d))
+        pct = 30 + int(round(65.0 * idx / total_d))
         elapsed = time.monotonic() - t0_sw
         msg = f"[{dev_label}] Swept {day_name} ({idx}/{total_d} days · {len(specs)} configs · {elapsed:.1f}s)"
         print(f"[FastSweep] {msg}", flush=True)
