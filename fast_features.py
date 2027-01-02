@@ -30,6 +30,8 @@ subscribed, in unix seconds. features.py builds the layout under it (feeds["hear
 
 Everything here can be changed: the rules are the constants below (they are the bot's own numbers), and a different
 bot's sockets are a different pair of functions (bolt_tries, rtds_tries)."""
+import weakref
+import zipfile
 import csv
 import math
 import os
@@ -2626,6 +2628,30 @@ def heard_sizes(a, exact):
     return np.asarray(a, dtype=np.float64) if exact else np.round(np.asarray(a, dtype=np.float64), 2)
 
 
+_DIFFS = {}                                                # (id of a book's ask prices, levels) -> its changed rows
+DIFF_CHUNK = 4096
+
+
+def _book_diff(sd, L):
+    """Rows whose top L levels differ from the row before. Worked out once per book, a few thousand rows at a time."""
+    key = (id(sd.ap), L)
+    hit = _DIFFS.get(key)
+    if hit is not None and hit[0]() is sd.ap:
+        return hit[1]
+    n = len(sd.ap)
+    diff = np.zeros(n, dtype=bool)
+    for a in range(0, n - 1, DIFF_CHUNK):
+        b = min(n, a + DIFF_CHUNK + 1)                      # one row of overlap
+        for P, Z in ((sd.bp, sd.bs), (sd.ap, sd.as_)):
+            P, Z = np.asarray(P[a:b, :L], dtype=np.float64), np.asarray(Z[a:b, :L], dtype=np.float64)
+            ok = (P == P) & (Z > 0)
+            P, Z = np.where(ok, P, np.nan), np.where(ok, Z, 0.0)
+            same = ((P[1:] == P[:-1]) | ((P[1:] != P[1:]) & (P[:-1] != P[:-1]))) & (Z[1:] == Z[:-1])
+            diff[a + 1:b] |= ~same.all(axis=1)
+    _DIFFS[key] = (weakref.ref(sd.ap, lambda _, key=key: _DIFFS.pop(key, None)), diff)
+    return diff
+
+
 def _sent_rows(sd, t_rows, book_off, tkey, want):
     """Which of a token's recorded book rows reach the bot as a message, the way the replay sends them (services.py, feeds.book_as
     "changes"): the first row; a row that follows a trade (Polymarket sends the whole book after a trade); else a row in which
@@ -2635,13 +2661,7 @@ def _sent_rows(sd, t_rows, book_off, tkey, want):
     if not n:
         return np.zeros(0, dtype=bool)
     L = max(1, min(want, sd.levels or 1) if want > 0 else (sd.levels or 1))
-    diff = np.zeros(n, dtype=bool)
-    for P, Z in ((sd.bp, sd.bs), (sd.ap, sd.as_)):
-        P, Z = np.asarray(P, dtype=np.float64)[:, :L], np.asarray(Z, dtype=np.float64)[:, :L]
-        ok = (P == P) & (Z > 0)
-        P, Z = np.where(ok, P, np.nan), np.where(ok, Z, 0.0)
-        same = ((P[1:] == P[:-1]) | ((P[1:] != P[1:]) & (P[:-1] != P[:-1]))) & (Z[1:] == Z[:-1])
-        diff[1:] |= ~same.all(axis=1)
+    diff = _book_diff(sd, L).copy()
     if len(sd.tp):
         t_tr = np.sort(np.asarray(getattr(sd, tkey), dtype=np.float64) / 1e6 + book_off)
         seen_by = np.searchsorted(t_tr, t_rows, side="right")
@@ -2755,8 +2775,7 @@ def _new_markets(store, key, off, t_from, t_to, lead_s):
             if lead_s > 0:
                 out.append(m.start - lead_s)
                 continue
-            z = store.market_data(m.slug)
-            firsts = [float(getattr(s, key)[0]) / 1e6 for s in ((z["u"], z["d"]) if z is not None else ()) if s is not None and s.n]
+            firsts = [t / 1e6 for t in store.first_times(m.slug, key)]
             if firsts:
                 out.append(float((np.array([min(firsts)]) + off)[0]))
     out = np.sort(np.asarray(out, dtype=np.float64))
@@ -3431,6 +3450,14 @@ def folder(data, tf, opts, feeds):
     return os.path.join(data, "features", tag)
 
 
+def _save_day(path, arrays):
+    """An .npz with light compression (level 1): much quicker to write than savez_compressed, np.load reads it the same."""
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as z:
+        for name, arr in arrays.items():
+            with z.open(name + ".npy", "w", force_zip64=True) as fh:
+                np.lib.format.write_array(fh, np.asanyarray(arr), allow_pickle=False)
+
+
 def _one(args):
     data, tf, day_start, feeds, opts, out = args
     from fetch_data import Store, one_book_of
@@ -3440,7 +3467,7 @@ def _one(args):
         if f is None:
             return day_of(day_start), (0, 0), None
         os.makedirs(out, exist_ok=True)
-        np.savez_compressed(path + ".tmp.npz", **f)
+        _save_day(path + ".tmp.npz", f)
         os.replace(path + ".tmp.npz", path)
         return day_of(day_start), (len(f["starts"]), int(f["off"][-1])), None
     except Exception as e:
@@ -3506,6 +3533,27 @@ def _backfills(path):
         return 0
 
 
+def _fit_workers(want):
+    """No more workers than free memory holds (POB_GB_PER_WORKER, 6 GB unless set)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _Mem(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in (
+                    "total", "avail", "total_page", "avail_page", "total_virtual", "avail_virtual", "extended")]
+            m = _Mem(length=ctypes.sizeof(_Mem))
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return max(1, want)
+            free_gb = m.avail / 2 ** 30
+        else:
+            with open("/proc/meminfo") as fh:
+                free_gb = next(int(x.split()[1]) for x in fh if x.startswith("MemAvailable")) / 1048576.0
+    except (OSError, StopIteration, AttributeError):
+        return max(1, want)
+    return max(1, min(want, int(free_gb // float(os.environ.get("POB_GB_PER_WORKER", "6")))))
+
+
 def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=print, progress_cb=None):
     """Features for every day that has a window in [t_from, t_to). Days already made are kept. Returns the folder.
     A day is built under the feed settings that touch it (day_feeds), in the folder those name, and linked into the
@@ -3526,6 +3574,8 @@ def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=
                 _sys_ff.stdout.flush()
             except Exception:
                 pass
+
+    failed = []
 
     def run(jobs, phase="features"):
         if not jobs:
@@ -3549,12 +3599,23 @@ def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=
         hb_thread = threading.Thread(target=_hb, daemon=True)
         hb_thread.start()
         try:
-            if workers > 1 and total_j > 1:
+            if total_j >= 1:
                 import multiprocessing as mp
-                _say(f"  [{phase}] Starting {total_j} jobs with spawn pool (workers={min(workers, total_j)}) ...")
-                ctx = mp.get_context("spawn")
-                with ctx.Pool(min(workers, total_j)) as pool:
-                    for day, n, err in pool.imap_unordered(_one, jobs):
+                from concurrent.futures import ProcessPoolExecutor, as_completed
+                from concurrent.futures.process import BrokenProcessPool
+                n_work = _fit_workers(min(workers, total_j))
+                _say(f"  [{phase}] Starting {total_j} jobs (workers={n_work}, asked for {workers}) ...")
+                # one process per day, so each day's memory is given back; a killed process raises instead of hanging
+                with ProcessPoolExecutor(n_work, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as pool:
+                    for fut in as_completed([pool.submit(_one, j) for j in jobs]):
+                        try:
+                            day, n, err = fut.result()
+                        except BrokenProcessPool:
+                            raise RuntimeError(
+                                f"A feature-building process was killed after {done_j[0]}/{total_j} days, most likely out of "
+                                "memory. Finished days are saved. Run again with fewer workers or a higher POB_GB_PER_WORKER.")
+                        if err:
+                            failed.append(f"{day}: {err}")
                         done_j[0] += 1
                         el = _time.monotonic() - t0
                         msg = (
@@ -3568,25 +3629,6 @@ def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=
                                 progress_cb(done_j[0], total_j, msg)
                             except Exception:
                                 pass
-            else:
-                _say(f"  [{phase}] Running {total_j} jobs sequentially (workers=1) ...")
-                for j in jobs:
-                    day_hint = day_of(j[2])
-                    _say(f"  [{phase}] Working on {day_hint} ({done_j[0] + 1}/{total_j}) ...")
-                    day, n, err = _one(j)
-                    done_j[0] += 1
-                    el = _time.monotonic() - t0
-                    msg = (
-                        f"  [{phase} {done_j[0]}/{total_j}] {day}: "
-                        + (f"{n[0]} windows, {n[1]:,} moments" if not err else f"FAILED ({err})")
-                        + f" ({el:.1f}s)"
-                    )
-                    _say(msg)
-                    if progress_cb is not None:
-                        try:
-                            progress_cb(done_j[0], total_j, msg)
-                        except Exception:
-                            pass
         finally:
             stop_hb.set()
             hb_thread.join(timeout=1.0)
@@ -3624,6 +3666,8 @@ def build(data, tf, t_from, t_to, feeds, opts=None, workers=1, again=False, say=
             if os.path.lexists(dst):
                 os.remove(dst)
             os.symlink(src, dst)
+    if failed:
+        raise RuntimeError("Feature build failed for " + str(len(failed)) + " day(s): " + "; ".join(failed[:5]))
     return out
 
 

@@ -235,6 +235,10 @@ class Sweep:
         guard = float(f["meta"].get("opts", {}).get("end_guard_s", 5.0))
         valid = (torch.isfinite(x) & (sig > 0) & torch.isfinite(ask_u) & torch.isfinite(ask_d) & torch.isfinite(imp)
                  & (tsec64 >= ready) & (left64 > guard))
+        if f.get("_adx_min") is not None and "adx" in f:
+            adx_v = g("adx")
+            valid = valid & ~(adx_v < float(f["_adx_min"]))
+        drv = g("drv") if (f.get("_use_drift") and "drv" in f) else None
         held = {"x": x, "sig": sig, "spot": spot, "imp": imp, "ask_u": ask_u, "ask_d": ask_d, "liq_u": liq_u, "liq_d": liq_d,
                 "rsi": rsi, "hag": hag, "har": har}
         if self.whole:                                  # the regular check ends where the pass stops publishing its context
@@ -255,7 +259,12 @@ class Sweep:
             sx, mo = float(self.grid["sigma_x"][ids[0]]), float(self.grid["max_odds_cents"][ids[0]]) / 100.0
             # --- every cell's chance, side and price for this lot of settings (bot/indicators.py fair_prob_up, decide_ev)
             s_eff = sig * sx
-            p_up = 0.5 * torch.erfc(-(x / (s_eff * root_tau)) / math.sqrt(2.0))
+            if drv is not None:
+                tau = left.clamp(min=0.5)
+                mu = torch.where(drv != 0.0, (drv - 0.5 * s_eff * s_eff) * tau, torch.zeros_like(tau))
+                p_up = 0.5 * torch.erfc(-((x + mu) / (s_eff * root_tau)) / math.sqrt(2.0))
+            else:
+                p_up = 0.5 * torch.erfc(-(x / (s_eff * root_tau)) / math.sqrt(2.0))
             ev_u, ev_d = p_up - ask_u, (1.0 - p_up) - ask_d
             base = valid
             if mo > 0:                                                        # max odds: only a side priced at or under it

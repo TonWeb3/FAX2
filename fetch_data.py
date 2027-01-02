@@ -238,9 +238,21 @@ class Store:
         if self.one_book:
             z["u"], z["d"] = one_book(z["u"], z["d"])
         self._mkt[slug] = z
-        while len(self._mkt) > 12:
+        while len(self._mkt) > int(os.environ.get("POB_MARKET_CACHE", "3")):
             self._mkt.popitem(last=False)
         return z
+
+    def first_times(self, slug, key):
+        """The first book row's time of each token, reading only that column."""
+        p = os.path.join(self.folder, "pm", slug + ".npz")
+        if not os.path.exists(p):
+            return []
+        if self.one_book:
+            z = self.market_data(slug)
+            return [float(getattr(s, key)[0]) for s in (z["u"], z["d"]) if s.n]
+        with np.load(p) as raw:
+            cols = [raw[o + "_" + key] for o in ("u", "d")]
+        return [float(c[0]) for c in cols if len(c)]
 
     def side(self, token):
         hit = self.by_token.get(str(token))
@@ -1334,9 +1346,13 @@ def verify_no_secrets(bot_dir: _Path) -> None:
             if any(sv in data for sv in secrets):
                 raise RuntimeError(f"Secret value detected in {p.relative_to(bot_dir)} — aborting.")
             if f.endswith((".json", ".txt", ".toml")):
+                # the simulator's manifest lists a SHA-256 of each bot file: same shape as a key, but not one
+                hashes = set()
+                if p.name == "manifest.json":
+                    hashes = {str(v).encode() for v in (_json.loads(data).get("bot_files") or {}).values()}
                 for m in _KEY_SHAPE.finditer(data):
                     h = m.group(0).lower().removeprefix(b"0x")
-                    if h not in _ALLOW_HEX and len(set(h)) > 8:
+                    if h not in _ALLOW_HEX and h not in hashes and len(set(h)) > 8:
                         raise RuntimeError(f"Private-key-shaped string detected in {p.relative_to(bot_dir)} — aborting.")
 
 
@@ -1402,7 +1418,9 @@ async def _fetch_telonex(jobs: list[dict], api_key: str, workers: int = 16, agai
         if stop_check is not None and stop_check():
             stop["why"] = stop["why"] or "Stopped by user."
             return
-        mark = _os.path.join(j["dir"], ".done")
+        # Binance and the settlement price share one folder across all runs, so their marker must name the dates
+        shared = j.get("exchange") == "binance" or j.get("channel") == "crypto_prices"
+        mark = _os.path.join(j["dir"], f".done_{j['from_date']}_{j['to_date']}" if shared else ".done")
         label = f"{j['channel']} {j.get('slug', '')} {j.get('outcome', '')}".strip()
         if _os.path.exists(mark) and not again:
             done[1] += 1
@@ -1507,7 +1525,8 @@ def _catalog_covers(prepared_dir: _Path, start_iso: str, end_iso: str, timeframe
             and float(m.get("start", 0)) >= t0 - 1
             and float(m.get("end", 0)) <= t1 + 1
         ]
-        if not matching:
+        wanted = int(round((t1 - t0) / (int(timeframe) * 60)))
+        if len({float(m.get("start", 0)) for m in matching}) < wanted:
             return False
         b_dir = prepared_dir / "binance"
         if not b_dir.is_dir():
@@ -1517,6 +1536,8 @@ def _catalog_covers(prepared_dir: _Path, start_iso: str, end_iso: str, timeframe
         cur = d0
         while cur < d1:
             if not (b_dir / cur.isoformat()).is_dir():
+                return False
+            if (prepared_dir / "oracle").is_dir() and not (prepared_dir / "oracle" / cur.isoformat()).is_dir():
                 return False
             cur += _dt.timedelta(days=1)
         return True
@@ -1591,6 +1612,10 @@ def prepare_dataset(config: _Dict[str, _Any], progress_cb=None, stop_check=None)
     if progress_cb is not None:
         progress_cb("preparing", 0, 1, f"Preparing un-thinned arrays for {start_date} -> {end_date} ({tf}m)...", {})
     prep_workers = max(1, min(int(tlx.get("prep_workers", 2)), max(1, (_os.cpu_count() or 2) - 1)))
+    def _state() -> list:
+        return [(prep_dir / n).read_bytes() if (prep_dir / n).is_file() else b"" for n in ("catalog.json", "_prep_manifest.json")]
+
+    before = _state()
     prepare(
         str(raw_dir),
         str(prep_dir),
@@ -1604,6 +1629,9 @@ def prepare_dataset(config: _Dict[str, _Any], progress_cb=None, stop_check=None)
         tail_min=None,
         book=str(tlx.get("book", "book_snapshot_full")),
     )
+    if _state() != before and (prep_dir / "features").is_dir():
+        print("[Data] The prepared data changed: feature days will be built again.")
+        shutil.rmtree(prep_dir / "features")
     _free_mem()
     prep_secs = _dt.datetime.now(_UTC).timestamp() - t0_prep
     print(f"[Data] Array preparation finished in {prep_secs:.1f}s -> {prep_dir}")

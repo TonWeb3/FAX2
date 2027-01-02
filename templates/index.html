@@ -300,6 +300,57 @@
                                 </template>
                             </div>
 
+                            <!-- Best & Worst Days -->
+                            <div x-show="results.best_worst_days && results.best_worst_days.rows && results.best_worst_days.rows.length" class="bg-gray-900/50 border border-gray-700 rounded-lg p-4">
+                                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-700 pb-2 mb-3">
+                                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300">Best &amp; Worst Days</h3>
+                                    <div class="flex items-center gap-2">
+                                        <button type="button" @click="downloadFile('best_worst_days_md')" :disabled="!fileExists('best_worst_days_md')"
+                                                class="px-2.5 py-1 rounded text-[10px] font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                            Report (.md)
+                                        </button>
+                                        <button type="button" @click="downloadFile('best_worst_days_trades_csv')" :disabled="!fileExists('best_worst_days_trades_csv')"
+                                                class="px-2.5 py-1 rounded text-[10px] font-bold uppercase bg-purple-600 hover:bg-purple-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                            Trades (.csv)
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="overflow-x-auto max-h-72">
+                                    <table class="w-full text-xs font-mono">
+                                        <thead class="sticky top-0 bg-gray-900">
+                                            <tr class="text-gray-400 border-b border-gray-700">
+                                                <th class="text-left py-1.5 pr-3">Rank</th>
+                                                <th class="text-left py-1.5 pr-3">Bucket</th>
+                                                <th class="text-left py-1.5 pr-3">Day</th>
+                                                <th class="text-right py-1.5 pr-3">Trades</th>
+                                                <th class="text-right py-1.5 pr-3">Win Rate</th>
+                                                <th class="text-right py-1.5 pr-3">P&amp;L</th>
+                                                <th class="text-right py-1.5 pr-3">ROI</th>
+                                                <th class="text-right py-1.5">PF</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-gray-800">
+                                            <template x-for="(row, ridx) in results.best_worst_days.rows" :key="ridx">
+                                                <tr>
+                                                    <td class="py-1.5 pr-3 text-gray-400" x-text="row.Rank"></td>
+                                                    <td class="py-1.5 pr-3">
+                                                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                                                              :class="row.Bucket === 'BEST' ? 'bg-emerald-900/60 text-emerald-300' : (row.Bucket === 'WORST' ? 'bg-red-900/60 text-red-300' : 'bg-gray-800 text-gray-400')"
+                                                              x-text="row.Bucket"></span>
+                                                    </td>
+                                                    <td class="py-1.5 pr-3 text-gray-200 whitespace-nowrap" x-text="row.Day"></td>
+                                                    <td class="py-1.5 pr-3 text-right text-gray-300" x-text="row.Trades"></td>
+                                                    <td class="py-1.5 pr-3 text-right text-gray-300" x-text="Number(row.WinRate_Pct || 0).toFixed(1) + '%'"></td>
+                                                    <td class="py-1.5 pr-3 text-right font-bold" :class="Number(row.PnL_USD || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'" x-text="formatSignedUsd(row.PnL_USD)"></td>
+                                                    <td class="py-1.5 pr-3 text-right" :class="Number(row.ROI_Pct || 0) >= 0 ? 'text-emerald-300' : 'text-red-300'" x-text="Number(row.ROI_Pct || 0).toFixed(2) + '%'"></td>
+                                                    <td class="py-1.5 text-right text-gray-300" x-text="Number(row.Profit_Factor || 0).toFixed(2)"></td>
+                                                </tr>
+                                            </template>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
                             <!-- Day Rank -->
                             <div x-show="results.day_rank && results.day_rank.rows && results.day_rank.rows.length" class="bg-gray-900/50 border border-gray-700 rounded-lg p-4">
                                 <h3 class="text-sm font-bold uppercase tracking-wider text-gray-300 border-b border-gray-700 pb-2 mb-3">Day / Span Ranking</h3>
@@ -412,10 +463,21 @@
                             <h3 class="text-lg font-bold">Paper Trades</h3>
                             <p class="text-xs text-gray-400 font-mono" x-text="'Showing ' + (results.trades?.showing ?? 0) + ' of ' + (results.trades?.total ?? 0) + ' rows'"></p>
                         </div>
-                        <button type="button" @click="downloadFile('trades_csv')" :disabled="!fileExists('trades_csv')"
-                                class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
-                            Download trades.csv
-                        </button>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <template x-if="(results.trade_runs || []).length > 1">
+                                <select x-model="selectedTradeRun" @change="loadTradesForRun()"
+                                        class="bg-gray-900 border border-gray-700 rounded px-2.5 py-1.5 text-xs font-mono text-gray-200 focus:ring-2 focus:ring-blue-500">
+                                    <option value="">Default / Baseline</option>
+                                    <template x-for="tr in results.trade_runs" :key="tr.run">
+                                        <option :value="tr.run" x-text="tr.label"></option>
+                                    </template>
+                                </select>
+                            </template>
+                            <button type="button" @click="downloadFile('trades_csv')" :disabled="!fileExists('trades_csv')"
+                                    class="px-3 py-1.5 rounded text-xs font-bold uppercase bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 cursor-pointer">
+                                Download trades.csv
+                            </button>
+                        </div>
                     </div>
                     <div x-show="!(results.trades?.rows || []).length" class="text-center py-10 text-gray-500 text-sm">No trades exported yet.</div>
                     <div x-show="(results.trades?.rows || []).length" class="overflow-x-auto max-h-[520px] border border-gray-700 rounded-lg">
@@ -616,7 +678,8 @@
                 runForm: { start_date: '', end_date: '' },
                 datesInitialized: false,
                 errorModal: { open: false, title: '', summary: '', issues: [] },
-                results: { has_results: false, has_toggle_comparison: false, metrics: null, warnings: [], equity_curve: [], toggle_comparison: { rows: [], total: 0 }, trades: { rows: [], total: 0, showing: 0 }, orders: { rows: [], total: 0 }, fills: { rows: [], total: 0 }, day_rank: { rows: [], total: 0 } },
+                results: { has_results: false, has_toggle_comparison: false, metrics: null, warnings: [], equity_curve: [], toggle_comparison: { rows: [], total: 0 }, trades: { rows: [], total: 0, showing: 0 }, trade_runs: [], orders: { rows: [], total: 0 }, fills: { rows: [], total: 0 }, day_rank: { rows: [], total: 0 }, best_worst_days: { rows: [], total: 0 } },
+                selectedTradeRun: '',
                 files: [],
                 logs: [],
                 autoScrollLogs: true,
@@ -865,6 +928,17 @@
                         { key: 'session', title: 'UTC Session Breakdown', data: bd.session || {} },
                         { key: 'timing', title: 'Entry Timing Breakdown', data: bd.timing || {} },
                     ].filter(d => Object.keys(d.data).length > 0);
+                },
+
+                async loadTradesForRun() {
+                    const q = this.selectedTradeRun ? ('?run=' + encodeURIComponent(this.selectedTradeRun)) : '';
+                    try {
+                        const r = await fetch('/api/results/trades' + q);
+                        if (r.ok) {
+                            const d = await r.json();
+                            this.results.trades = { rows: d.rows || [], total: d.total || 0, showing: d.showing || 0 };
+                        }
+                    } catch (_) {}
                 },
 
                 downloadGroups() {

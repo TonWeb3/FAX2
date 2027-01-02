@@ -548,7 +548,13 @@ def _trade_breakdowns(run_dir: Path) -> Dict[str, Any]:
 def _collect_run_metrics(name: str, run_dir: Path, config: Dict[str, Any], description: str = "") -> Dict[str, Any]:
     s_path = run_dir / "summary.json"
     if not s_path.is_file():
-        return {"name": name, "description": description, "error": "missing summary.json", "run_dir": str(run_dir)}
+        bal = float(config.get("initial_balance", 1000.0))
+        return {"name": name, "description": description, "run_dir": str(run_dir),
+                "error": "missing summary.json (the simulation did not finish: see the console log)",
+                "network_tries": 0, "unanswered_requests": 0, "settled_against_market": 0, "loader_refusals": [],
+                "start_paper": bal, "paper_balance": bal, "paper_result": 0.0, "paper_return_pct": 0.0, "paper_bets": 0,
+                "paper_won": 0, "paper_win_rate": 0.0, "paper_per_dollar": 0.0, "paper_eq": _compute_equity_metrics(run_dir, bal),
+                "paper_bd": _trade_breakdowns(run_dir), "hung": None, "tasks_that_died": []}
     summary = json.loads(s_path.read_text(encoding="utf-8"))
     pa = summary.get("paper") or {}
 
@@ -727,6 +733,15 @@ def _run_one_subprocess(
         res_path.unlink(missing_ok=True)
 
 
+def _clear_outputs(out_dir: Path) -> None:
+    """Removes the last run's reports, so that none of them is shown as this run's."""
+    for name in ("trades.csv", "orders.csv", "fills.csv", "equity_curve.csv", "run_summary.json", "day_rank.csv",
+                 "toggle_comparison.csv", "toggle_comparison.md", "summary_report.md",
+                 "best_worst_days.md", "best_worst_days.csv", "best_worst_days_trades.csv",
+                 "runs/single/summary.json", "runs/toggle_baseline/summary.json"):
+        (out_dir / name).unlink(missing_ok=True)
+
+
 def _iter_utc_days(start_utc: str, end_utc: str) -> List[Tuple[str, str]]:
     """Splits a YYYY-MM-DD -> YYYY-MM-DD UTC range into 1-day (start, end) slices."""
     try:
@@ -746,61 +761,48 @@ def _iter_utc_days(start_utc: str, end_utc: str) -> List[Tuple[str, str]]:
 
 
 def _stitch_day_runs(day_specs: List[Tuple[str, Path]], out_dir: Path, config: Dict[str, Any]) -> Dict[str, Any]:
-    """Stitches multiple 1-day exact simulation outputs in UTC order into top-level
-    trades.csv, orders.csv, fills.csv, equity_curve.csv, and summary.json."""
+    """Joins 1-day exact runs in UTC order into top-level trades.csv, orders.csv, fills.csv and equity_curve.csv.
+    Every day starts from the initial balance. With percent risk a day's money is scaled to the balance carried into it;
+    with fixed risk it is added on."""
     start_bal = float(config.get("initial_balance", 1000.0))
-    for src_name, dst_name in (("trades.csv", "trades.csv"), ("orders.csv", "orders.csv"), ("fills.csv", "fills.csv")):
-        frames = []
-        for _, rdir in day_specs:
-            fp = rdir / src_name
-            if fp.is_file():
-                try:
-                    df = pd.read_csv(fp)
-                    if not df.empty:
-                        frames.append(df)
-                except Exception:
-                    pass
-        dst = out_dir / dst_name
-        if frames:
-            stitched = pd.concat(frames, ignore_index=True)
-            for tcol in ("entry_time", "time", "created_at"):
-                if tcol in stitched.columns:
-                    stitched = stitched.sort_values(tcol, kind="mergesort")
-                    break
-            stitched.to_csv(dst, index=False)
-        else:
-            dst.unlink(missing_ok=True)
-
-    # Stitch equity curve with continuous compound balance across days
-    eq_frames = []
+    fixed = str((config.get("risk") or {}).get("type", "percent")).lower() == "fixed"
+    frames: Dict[str, List[pd.DataFrame]] = {"trades.csv": [], "orders.csv": [], "fills.csv": [], "equity.csv": []}
     running_bal = start_bal
     for _, rdir in day_specs:
-        fp = rdir / "equity.csv"
-        if not fp.is_file():
-            continue
-        try:
-            df = pd.read_csv(fp)
-        except Exception:
-            continue
-        if df.empty or "paper_equity" not in df.columns:
-            continue
-        vals = pd.to_numeric(df["paper_equity"], errors="coerce")
-        if vals.dropna().empty:
-            continue
-        base_d = float(start_bal) if start_bal > 0 else 1.0
-        scale = running_bal / base_d
-        df = df.copy()
-        df["paper_equity"] = (vals * scale).round(4)
-        last_v = df["paper_equity"].dropna()
-        if not last_v.empty:
-            running_bal = float(last_v.iloc[-1])
-        eq_frames.append(df)
+        day: Dict[str, pd.DataFrame] = {}
+        for name in frames:
+            try:
+                df = pd.read_csv(rdir / name)
+            except (OSError, ValueError):
+                continue
+            if not df.empty:
+                day[name] = df
+        scale = 1.0 if fixed or start_bal <= 0 else running_bal / start_bal
+        shift = running_bal - start_bal if fixed else 0.0
+        trades = day.get("trades.csv")
+        if trades is not None:
+            for col in ("amount_usd", "profit_loss", "paper_amount_usd", "paper_profit_loss"):
+                if col in trades.columns:
+                    trades[col] = (pd.to_numeric(trades[col], errors="coerce") * scale).round(4)
+        equity = day.get("equity.csv")
+        if equity is not None and "paper_equity" in equity.columns:
+            equity["paper_equity"] = (pd.to_numeric(equity["paper_equity"], errors="coerce") * scale + shift).round(4)
+            if equity["paper_equity"].notna().any():
+                running_bal = float(equity["paper_equity"].dropna().iloc[-1])
+        for name, df in day.items():
+            frames[name].append(df)
 
-    stitched_eq_path = out_dir / "equity_curve.csv"
-    if eq_frames:
-        pd.concat(eq_frames, ignore_index=True).to_csv(stitched_eq_path, index=False)
-    else:
-        stitched_eq_path.unlink(missing_ok=True)
+    for name, parts in frames.items():
+        dst = out_dir / ("equity_curve.csv" if name == "equity.csv" else name)
+        if not parts:
+            dst.unlink(missing_ok=True)
+            continue
+        joined = pd.concat(parts, ignore_index=True)
+        for tcol in ("entry_time", "time", "created_at"):
+            if tcol in joined.columns:
+                joined = joined.sort_values(tcol, kind="mergesort")
+                break
+        joined.to_csv(dst, index=False)
 
     # Combine summary.json stats
     total_bets = total_won = net_tries = unanswered = sam = 0
@@ -868,6 +870,7 @@ def run_simulation(
 ) -> Dict[str, Any]:
     out_dir = resolve_path((config.get("paths") or {}).get("output_dir", "results"), "results")
     out_dir.mkdir(parents=True, exist_ok=True)
+    _clear_outputs(out_dir)
     run_name = "single"
     run_dir = out_dir / "runs" / run_name
     if run_dir.exists():
@@ -944,6 +947,145 @@ def run_simulation(
     }
 
 
+def export_best_worst_days(out_dir: Path, top_n: int = 5) -> Optional[Path]:
+    """Ranks all UTC days from trades.csv and exports best/worst days summary + trades."""
+    trades_path = out_dir / "trades.csv"
+    if not trades_path.is_file() or trades_path.stat().st_size == 0:
+        return None
+    try:
+        df = pd.read_csv(trades_path)
+    except Exception:
+        return None
+    if df.empty:
+        return None
+
+    pnl_col = next((c for c in ("paper_profit_loss", "profit_loss", "pnl") if c in df.columns), None)
+    amt_col = next((c for c in ("paper_amount_usd", "amount_usd", "amount") if c in df.columns), None)
+    t_col = next((c for c in ("exit_time", "entry_time", "time", "created_at") if c in df.columns), None)
+    if pnl_col is None or t_col is None:
+        return None
+
+    work = df.copy()
+    work["_pnl"] = pd.to_numeric(work[pnl_col], errors="coerce").fillna(0.0)
+    work["_amt"] = pd.to_numeric(work[amt_col], errors="coerce").fillna(0.0) if amt_col else 0.0
+    ts = pd.to_datetime(work[t_col], errors="coerce", utc=True)
+    work["_day"] = ts.dt.strftime("%Y-%m-%d")
+    work = work[work["_day"].notna() & (work["_day"] != "NaT")]
+    if work.empty:
+        return None
+
+    day_rows: List[Dict[str, Any]] = []
+    for day_str, grp in work.groupby("_day", sort=True):
+        pnls = grp["_pnl"]
+        amts = grp["_amt"]
+        wins = int((pnls > 0).sum())
+        losses = int((pnls < 0).sum())
+        trades_n = int(len(grp))
+        staked = float(amts.sum())
+        net_pnl = float(pnls.sum())
+        gross_win = float(pnls[pnls > 0].sum())
+        gross_loss = float(abs(pnls[pnls < 0].sum()))
+        pf = (gross_win / gross_loss) if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0)
+        day_rows.append({
+            "Day": day_str,
+            "Trades": trades_n,
+            "Wins": wins,
+            "Losses": losses,
+            "WinRate_Pct": round(100.0 * wins / trades_n, 2) if trades_n else 0.0,
+            "Staked_USD": round(staked, 2),
+            "PnL_USD": round(net_pnl, 2),
+            "ROI_Pct": round(100.0 * net_pnl / staked, 2) if staked > 0 else 0.0,
+            "Profit_Factor": round(pf, 2),
+            "Avg_Win_USD": round(float(pnls[pnls > 0].mean()), 2) if wins else 0.0,
+            "Avg_Loss_USD": round(float(pnls[pnls < 0].mean()), 2) if losses else 0.0,
+            "Best_Trade_USD": round(float(pnls.max()), 2),
+            "Worst_Trade_USD": round(float(pnls.min()), 2),
+        })
+
+    if not day_rows:
+        return None
+
+    day_rows.sort(key=lambda r: (r["PnL_USD"], r["WinRate_Pct"]), reverse=True)
+    n_days = len(day_rows)
+    k = max(1, min(int(top_n), n_days))
+    best_set = {r["Day"] for r in day_rows[:k]}
+    worst_set = {r["Day"] for r in day_rows[-k:]} - best_set if n_days > k else set()
+
+    for rank, r in enumerate(day_rows, 1):
+        r["Rank"] = rank
+        r["Bucket"] = "BEST" if r["Day"] in best_set else ("WORST" if r["Day"] in worst_set else "OTHER")
+
+    # 1) Daily summary CSV
+    ordered_cols = [
+        "Rank", "Bucket", "Day", "Trades", "Wins", "Losses", "WinRate_Pct",
+        "Staked_USD", "PnL_USD", "ROI_Pct", "Profit_Factor",
+        "Avg_Win_USD", "Avg_Loss_USD", "Best_Trade_USD", "Worst_Trade_USD",
+    ]
+    pd.DataFrame(day_rows)[ordered_cols].to_csv(out_dir / "best_worst_days.csv", index=False)
+
+    # 2) Trades CSV for best & worst days
+    bucket_map = {r["Day"]: (r["Bucket"], r["Rank"]) for r in day_rows if r["Bucket"] in ("BEST", "WORST")}
+    bw_trades = work[work["_day"].isin(bucket_map.keys())].copy()
+    bw_trades.insert(0, "Rank", bw_trades["_day"].map(lambda d: bucket_map[d][1]))
+    bw_trades.insert(1, "Bucket", bw_trades["_day"].map(lambda d: bucket_map[d][0]))
+    bw_trades.insert(2, "Day", bw_trades["_day"])
+    bw_trades = bw_trades.drop(columns=["_pnl", "_amt", "_day"], errors="ignore")
+    bw_trades = bw_trades.sort_values(["Rank", t_col], ascending=[True, True], kind="mergesort")
+    bw_trades.to_csv(out_dir / "best_worst_days_trades.csv", index=False)
+
+    # 3) Human-readable Markdown report with summaries + trades per day
+    def _fmt_day_section(title: str, subset: List[Dict[str, Any]]) -> List[str]:
+        out: List[str] = ["", f"## {title}"]
+        if not subset:
+            out.append("_None._")
+            return out
+        out.append("| Rank | Day | Trades | Wins | Losses | Win Rate | Staked | P&L | ROI | PF |")
+        out.append("| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for r in subset:
+            out.append(
+                f"| {r['Rank']} | `{r['Day']}` | {r['Trades']} | {r['Wins']} | {r['Losses']} "
+                f"| {r['WinRate_Pct']:.1f}% | ${r['Staked_USD']:,.2f} | ${r['PnL_USD']:+,.2f} "
+                f"| {r['ROI_Pct']:+.2f}% | {r['Profit_Factor']:.2f} |"
+            )
+        pick_cols = [c for c in ("entry_time", "exit_time", "market_slug", "side", "opened_by", "paper_entry_price", "paper_amount_usd", "paper_profit_loss") if c in df.columns]
+        if not pick_cols:
+            pick_cols = list(df.columns)[:8]
+        for r in subset:
+            d_trades = work[work["_day"] == r["Day"]].sort_values(t_col, kind="mergesort")
+            out.extend(["", f"### {r['Day']} — ${r['PnL_USD']:+,.2f} ({r['Trades']} trades, {r['WinRate_Pct']:.1f}% WR)"])
+            out.append("| " + " | ".join(pick_cols) + " |")
+            out.append("| " + " | ".join("---" for _ in pick_cols) + " |")
+            for _, tr in d_trades.iterrows():
+                vals = [str(tr.get(c, "")) for c in pick_cols]
+                out.append("| " + " | ".join(vals) + " |")
+        return out
+
+    best_rows = [r for r in day_rows if r["Bucket"] == "BEST"]
+    worst_rows = sorted([r for r in day_rows if r["Bucket"] == "WORST"], key=lambda r: r["PnL_USD"])
+
+    md_lines = [
+        "# Best & Worst Days Report",
+        "",
+        f"**Generated:** {dt.datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}  ",
+        f"**Total Active Days:** {n_days}  ",
+        f"**Best Days Shown:** {len(best_rows)} | **Worst Days Shown:** {len(worst_rows)}  ",
+        "",
+        "## All Days Ranked (Best → Worst)",
+        "| Rank | Bucket | Day | Trades | Win Rate | Staked | P&L | ROI | PF |",
+        "| ---: | :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in day_rows:
+        md_lines.append(
+            f"| {r['Rank']} | `{r['Bucket']}` | `{r['Day']}` | {r['Trades']} | {r['WinRate_Pct']:.1f}% "
+            f"| ${r['Staked_USD']:,.2f} | ${r['PnL_USD']:+,.2f} | {r['ROI_Pct']:+.2f}% | {r['Profit_Factor']:.2f} |"
+        )
+    md_lines.extend(_fmt_day_section("Best Days (Summary & Trades)", best_rows))
+    md_lines.extend(_fmt_day_section("Worst Days (Summary & Trades)", worst_rows))
+    report_p = out_dir / "best_worst_days.md"
+    report_p.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    return report_p
+
+
 def export_results(results: Dict[str, Any], out_dir: Path) -> Path:
     m = results["metrics"]
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1004,6 +1146,7 @@ def export_results(results: Dict[str, Any], out_dir: Path) -> Path:
     lines.extend(["", "---", "*Computed directly from GTD-main's real code with strict arrival-time replay and zero look-ahead bias.*"])
     report_path = out_dir / "summary_report.md"
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    export_best_worst_days(out_dir)
     return report_path
 
 
@@ -1020,6 +1163,7 @@ def run_toggle_comparison_suite(
     the user can inspect what each toggle did individually."""
     out_dir = resolve_path((config.get("paths") or {}).get("output_dir", "results"), "results")
     out_dir.mkdir(parents=True, exist_ok=True)
+    _clear_outputs(out_dir)
     specs = build_toggle_suite_specs(config)
     workers = max(1, int(config.get("workers", max(1, (os.cpu_count() or 2) - 1))))
     total = len(specs)
@@ -1035,32 +1179,60 @@ def run_toggle_comparison_suite(
     done_count = 0
     spec_by_name = {sp["run_name"]: sp for sp in specs}
     if workers == 1 or total == 1:
-        for sp in specs:
+        for idx, sp in enumerate(specs):
             if stop_check is not None and stop_check():
                 raise InterruptedError("Stopped by user before next toggle simulation.")
             lbl = sp["label"]
+
+            def _sub_prog(sub_pct: int, sub_msg: str, _idx: int = idx, _lbl: str = lbl) -> None:
+                if progress_cb is not None:
+                    frac = (_idx + max(0.0, min(100.0, float(sub_pct))) / 100.0) * 100.0 / max(1, total)
+                    progress_cb("running", int(round(frac)), 100, f"[{_idx + 1}/{total}] {_lbl}: {sub_msg}", {})
+
             err = _run_one_subprocess(
                 sp["run_name"], config, out_dir, start_utc, end_utc, bot_dir, data_dir, sp["toggles_override"],
+                progress_cb=_sub_prog if progress_cb is not None else None,
                 stop_check=stop_check,
             )
             done_count += 1
             print(f"  [{done_count}/{total}] {lbl}: {'OK' if not err else 'ERR: ' + err}")
             if progress_cb is not None:
-                progress_cb("running", done_count, total, f"Finished {lbl} ({done_count}/{total})", {})
+                pct_done = int(round(100.0 * done_count / max(1, total)))
+                progress_cb("running", pct_done, 100, f"Finished {lbl} ({done_count}/{total})", {})
     else:
         with cf.ProcessPoolExecutor(max_workers=workers) as ex:
             futs = {ex.submit(_run_one_worker, t): t[0] for t in tasks}
-            for fut in cf.as_completed(futs):
+            pending = set(futs.keys())
+            while pending:
                 if stop_check is not None and stop_check():
-                    for pending in futs:
-                        pending.cancel()
+                    for p_fut in pending:
+                        p_fut.cancel()
                     raise InterruptedError("Stopped by user — cancelled remaining toggle runs.")
-                nm, err = fut.result()
-                done_count += 1
-                lbl = spec_by_name[nm]["label"]
-                print(f"  [{done_count}/{total}] {lbl}: {'OK' if not err else 'ERR: ' + err}")
+                done_now, pending = cf.wait(pending, timeout=5.0, return_when=cf.FIRST_COMPLETED)
+                for fut in done_now:
+                    nm, err = fut.result()
+                    done_count += 1
+                    lbl = spec_by_name[nm]["label"]
+                    print(f"  [{done_count}/{total}] {lbl}: {'OK' if not err else 'ERR: ' + err}", flush=True)
                 if progress_cb is not None:
-                    progress_cb("running", done_count, total, f"Finished {lbl} ({done_count}/{total})", {})
+                    # Estimate live fraction from finished runs + active progress.json files
+                    in_prog_sum = 0.0
+                    active_hint = ""
+                    for p_fut in pending:
+                        nm_p = futs[p_fut]
+                        pp = out_dir / "runs" / nm_p / "progress.json"
+                        if pp.is_file():
+                            try:
+                                jd = json.loads(pp.read_text(encoding="utf-8"))
+                                df = max(0.0, min(1.0, float(jd.get("done", 0.0) or 0.0)))
+                                in_prog_sum += df
+                                if not active_hint:
+                                    active_hint = f"{spec_by_name[nm_p]['label']} {df * 100.0:.0f}%"
+                            except Exception:
+                                pass
+                    pct_live = min(99 if pending else 100, int(round(100.0 * (done_count + in_prog_sum) / max(1, total))))
+                    msg = f"{done_count}/{total} toggles done" + (f" · active: {active_hint}" if active_hint else "")
+                    progress_cb("running", pct_live, 100, msg, {})
 
     results_list: List[Dict[str, Any]] = []
     baseline_pnl = 0.0
@@ -1189,6 +1361,7 @@ def export_toggle_comparison(suite: Dict[str, Any], out_dir: Path) -> Path:
     lines.extend(["", "---", "*Each toggle ran in its own isolated simulation against identical Telonex arrival-time data.*"])
     report_path = out_dir / "toggle_comparison.md"
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    export_best_worst_days(out_dir)
     return report_path
 
 
@@ -1246,6 +1419,20 @@ def _toggles_to_fast_params(config: Dict[str, Any], tmap: Dict[str, bool]) -> Di
     return p
 
 
+FAST_UNSUPPORTED: Dict[str, str] = {}
+
+
+def _fast_note(config: Dict[str, Any], key: str, tmap: Dict[str, bool]) -> str:
+    """Why a toggle can't change anything as things are set, or ""."""
+    if key.startswith("underdog.") and key != "underdog.enabled" and not tmap.get("underdog.enabled"):
+        return "no effect while the underdog engine is off"
+    hl = resolve_halt_params(config)
+    if key == "halt.enabled" and not any(float(hl[k]) for k in ("max_daily_loss_usd", "max_drawdown_pct",
+                                                                "max_consecutive_losses", "max_open_usd")):
+        return "no effect: every circuit-breaker limit is 0"
+    return ""
+
+
 def run_fast_sweep(
     config: Dict[str, Any],
     data_dir: Path,
@@ -1285,6 +1472,7 @@ def run_fast_sweep(
         f"bot.timeframe={tf}",
         "bot.live=false",
     ])
+    _clear_outputs(out_dir)
     t_from = parse_time(start_utc)
     t_to = parse_time(end_utc)
     feeds = dict(sim_cfg.get("feeds") or {})
@@ -1320,15 +1508,42 @@ def run_fast_sweep(
     all_keys = sorted(set().union(*(r.keys() for r in param_rows)))
     grid = {k: np.array([float(r.get(k, 0.0)) for r in param_rows], dtype=np.float64) for k in all_keys}
 
-    sweep = fast_gpu.Sweep(
-        grid, tf, sim_cfg,
-        device="auto", seed=int(config.get("seed", 1)),
-        collect=[0], whole=True, wallet=False,
-    )
+    unsupported = [[n for k, n in FAST_UNSUPPORTED.items() if sp["toggles_override"].get(k)] for sp in specs]
+    if not all_toggles and unsupported[0]:
+        raise RuntimeError("Fast Sweep cannot apply: " + ", ".join(unsupported[0]) + ". Switch it off or use Exact Mode.")
+    # Split sweeps by (vol_model, adx_on) so Parkinson, Regime Vol & Drift, and ADX each use their real feature columns.
+    models: Dict[Tuple[str, bool], List[int]] = {}
+    for i, sp in enumerate(specs):
+        ov = sp["toggles_override"]
+        vol_model = (
+            "parkinson" if ov.get("ev.parkinson_vol_enabled")
+            else ("regime" if ov.get("ev.regime_vol_drift_enabled") else "usual")
+        )
+        adx_on = bool(ov.get("ev.adx_filter_enabled"))
+        models.setdefault((vol_model, adx_on), []).append(i)
+    sweeps = {
+        mkey: fast_gpu.Sweep(
+            {k: v[ids] for k, v in grid.items()}, tf, sim_cfg,
+            device="auto", seed=int(config.get("seed", 1)),
+            collect=[0] if 0 in ids else None, whole=True, wallet=False,
+        )
+        for mkey, ids in models.items()
+    }
 
-    days_list = sorted(
-        p.name.replace(".npz", "") for p in Path(feat_folder).glob("*.npz")
-    )
+    wanted = {}
+    d0 = int(t_from // 86400) * 86400
+    while d0 < t_to:
+        wanted[time.strftime("%Y-%m-%d", time.gmtime(d0))] = d0
+        d0 += 86400
+    days_list = sorted(d for d in wanted if (Path(feat_folder) / f"{d}.npz").exists())
+    missing = sorted(set(wanted) - set(days_list))
+    if missing:
+        print(f"[FastSweep] WARNING: no data for {len(missing)} of {len(wanted)} day(s): {', '.join(missing)}", flush=True)
+    for d in days_list:
+        with np.load(Path(feat_folder) / f"{d}.npz") as z:
+            have = len(z["starts"])
+        if have < 1440 // tf:
+            print(f"[FastSweep] WARNING: {d} has only {have} of {1440 // tf} markets.", flush=True)
     if not days_list:
         raise RuntimeError(f"No feature days were built in {feat_folder} for {start_utc} -> {end_utc}.")
 
@@ -1341,7 +1556,21 @@ def run_fast_sweep(
         if stop_check is not None and stop_check():
             raise InterruptedError("Stopped by user during fast sweep.")
         f = fast_features.load_day(feat_folder, day_name)
-        sweep.run_day(f)
+        for (vol_model, adx_on), sweep in sweeps.items():
+            f_use = dict(f)
+            if vol_model == "parkinson" and "spk" in f:
+                f_use["sig"] = f["spk"]
+                if "l_spk" in f:
+                    f_use["l_sig"] = f["l_spk"]
+            elif vol_model == "regime" and "srv" in f:
+                f_use["sig"] = f["srv"]
+                if "l_srv" in f:
+                    f_use["l_sig"] = f["l_srv"]
+                f_use["_use_drift"] = True
+            if adx_on:
+                idx0 = models[(vol_model, adx_on)][0]
+                f_use["_adx_min"] = float(grid["adx_min"][idx0]) if "adx_min" in grid else 20.0
+            sweep.run_day(f_use)
         pct = 30 + int(round(65.0 * idx / total_d))
         elapsed = time.monotonic() - t0_sw
         msg = f"[{dev_label}] Swept {day_name} ({idx}/{total_d} days · {len(specs)} configs · {elapsed:.1f}s)"
@@ -1349,47 +1578,57 @@ def run_fast_sweep(
         if progress_cb is not None:
             progress_cb("running", pct, 100, msg, {})
 
-    res = sweep.results()
-    bets_list = list(sweep.bets or [])
+    # book_*: the whole bot (regular bets, long shots, underdog, flips, halts). paper_* is the regular bet alone.
+    res: Dict[str, np.ndarray] = {}
+    for mkey, ids in models.items():
+        for k, v in sweeps[mkey].results().items():
+            res.setdefault(k, np.zeros(len(specs)))[ids] = v
+    ov0 = specs[0]["toggles_override"]
+    mkey0 = (
+        "parkinson" if ov0.get("ev.parkinson_vol_enabled")
+        else ("regime" if ov0.get("ev.regime_vol_drift_enabled") else "usual"),
+        bool(ov0.get("ev.adx_filter_enabled")),
+    )
+    first = sweeps[mkey0]
+    bets_list = sorted(first.walk.rows, key=lambda r: r["exit_t"])
 
     # Export trades.csv from collected config 0 (Baseline or Active Settings)
     trades_path = out_dir / "trades.csv"
     if bets_list:
         tdf = pd.DataFrame(bets_list)
-        tdf = tdf.rename(columns={"slug": "market_slug", "price": "paper_entry_price"})
-        bal = start_bal
-        r_cfg = config.get("risk") or {}
-        amts, pls = [], []
-        for _, r in tdf.iterrows():
-            amt = float(r_cfg.get("value", 10.0)) if str(r_cfg.get("type", "percent")) == "fixed" else bal * (float(r_cfg.get("value", 10.0)) / 100.0)
-            amt = max(0.0, min(amt, bal))
-            pl = amt * float(r.get("paper_r", 0.0) or 0.0)
-            bal = max(0.0, bal + pl)
-            amts.append(round(amt, 2))
-            pls.append(round(pl, 2))
-        tdf["paper_amount_usd"] = amts
-        tdf["paper_profit_loss"] = pls
+        tdf["market_slug"] = tdf["slug"]
+        tdf["side"] = np.where(tdf["up"], "UP", "DOWN")
+        tdf["paper_entry_price"] = tdf["price"]
+        tdf["paper_amount_usd"] = tdf["amount"].round(2)
+        tdf["paper_profit_loss"] = tdf["pnl"].round(2)
         tdf["status"] = "CLOSED"
-        tdf["opened_by"] = "FAST_SWEEP"
+        tdf["opened_by"] = tdf["kind"] if "kind" in tdf.columns else "FAST_SWEEP"
+        iso = lambda s: pd.to_datetime(s, unit="s", utc=True).dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        tdf["entry_time"] = iso(tdf["entry_t"])
+        tdf["exit_time"] = iso(tdf["exit_t"])
         tdf.to_csv(trades_path, index=False)
     else:
         trades_path.unlink(missing_ok=True)
 
-    # Export summary.json + equity_curve.csv for config 0
-    g0 = float(res["paper_growth"][0])
-    end_bal = round(start_bal * g0, 2)
-    pnl0 = round(end_bal - start_bal, 2)
-    bets0 = int(round(float(res["paper_bets"][0])))
-    won0 = int(round(float(res["paper_won"][0])))
-    mdd0 = round(float(res["paper_worst_drop"][0]) * 100.0, 2)
-    ppd0 = round(float(res["paper_per_dollar"][0]), 4)
+    def _totals(i: int) -> Tuple[float, int, int, float, float]:
+        both = lambda k: float(res[f"regular_{k}"][i]) + float(res[f"longshot_{k}"][i])
+        staked = both("staked")
+        return (start_bal * float(res["book_growth"][i]), int(round(both("bets"))), int(round(both("won"))),
+                float(res["book_worst_drop"][i]) * 100.0, both("result") / staked if staked > 0 else 0.0)
 
-    eq_rows = [{"time": start_utc, "paper_equity": round(start_bal, 2)}]
+    # Export summary.json + equity_curve.csv for config 0
+    end0, bets0, won0, dd0, ppd = _totals(0)
+    end_bal = round(end0, 2)
+    pnl0 = round(end_bal - start_bal, 2)
+    mdd0 = round(dd0, 2)
+    ppd0 = round(ppd, 4)
+
+    eq_rows = [{"time": str(start_utc)[:10] + "T00:00:00Z", "paper_equity": round(start_bal, 2)}]
     if bets_list:
         bal_e = start_bal
         for _, r in pd.read_csv(trades_path).iterrows():
             bal_e = max(0.0, bal_e + float(r["paper_profit_loss"]))
-            eq_rows.append({"time": str(r.get("market_slug", "")), "paper_equity": round(bal_e, 2)})
+            eq_rows.append({"time": str(r.get("exit_time", "")), "paper_equity": round(bal_e, 2)})
     else:
         eq_rows.append({"time": end_utc, "paper_equity": end_bal})
     pd.DataFrame(eq_rows).to_csv(out_dir / "equity_curve.csv", index=False)
@@ -1416,26 +1655,32 @@ def run_fast_sweep(
     (out_dir / "run_summary.json").write_text(json.dumps(summary_obj, indent=2), encoding="utf-8")
     _copy_if_exists(out_dir / "trades.csv", run_sub / "trades.csv")
     _copy_if_exists(out_dir / "equity_curve.csv", run_sub / "equity.csv")
+    export_best_worst_days(out_dir)
+    if (out_dir / "best_worst_days.csv").is_file() and not (out_dir / "day_rank.csv").is_file():
+        _copy_if_exists(out_dir / "best_worst_days.csv", out_dir / "day_rank.csv")
 
     if all_toggles:
         rows = []
         base_pnl = pnl0
         base_wr = round(100.0 * won0 / bets0, 2) if bets0 else 0.0
         for i, sp in enumerate(specs):
-            end_i = start_bal * float(res["paper_growth"][i])
+            end_i, bets_i, won_i, dd, ppd_i = _totals(i)
+            dd_i = round(dd, 2)
+            skip = ("Not tested: Fast Sweep cannot apply " + ", ".join(unsupported[i]) + ". Use Exact Mode."
+                    if unsupported[i] else "")
+            if skip:
+                end_i, bets_i, won_i, dd_i, ppd_i = start_bal, 0, 0, 0.0, 0.0
             pnl_i = round(end_i - start_bal, 2)
-            bets_i = int(round(float(res["paper_bets"][i])))
-            won_i = int(round(float(res["paper_won"][i])))
             wr_i = round(100.0 * won_i / bets_i, 2) if bets_i else 0.0
-            dd_i = round(float(res["paper_worst_drop"][i]) * 100.0, 2)
+            note = _fast_note(config, sp["toggle_key"], sp["toggles_override"])
             rows.append({
                 "run_name": sp["run_name"],
                 "toggle_key": sp["toggle_key"],
                 "group": sp["group"],
-                "label": sp["label"],
+                "label": sp["label"] + (f" ({note})" if note else ""),
                 "change": sp["change"],
                 "tested_value": sp["tested_value"],
-                "error": None,
+                "error": skip or None,
                 "network_tries": 0,
                 "unanswered_requests": 0,
                 "start_paper": start_bal,
@@ -1445,13 +1690,13 @@ def run_fast_sweep(
                 "paper_bets": bets_i,
                 "paper_won": won_i,
                 "paper_win_rate": wr_i,
-                "paper_per_dollar": round(float(res["paper_per_dollar"][i]), 4),
+                "paper_per_dollar": round(ppd_i, 4),
                 "profit_factor": 0.0,
                 "max_dd_pct": dd_i,
                 "sharpe": 0.0,
-                "delta_pnl": 0.0 if sp["toggle_key"] == "baseline" else round(pnl_i - base_pnl, 2),
-                "delta_wr": 0.0 if sp["toggle_key"] == "baseline" else round(wr_i - base_wr, 2),
-                "delta_bets": 0 if sp["toggle_key"] == "baseline" else bets_i - bets0,
+                "delta_pnl": 0.0 if skip or sp["toggle_key"] == "baseline" else round(pnl_i - base_pnl, 2),
+                "delta_wr": 0.0 if skip or sp["toggle_key"] == "baseline" else round(wr_i - base_wr, 2),
+                "delta_bets": 0 if skip or sp["toggle_key"] == "baseline" else bets_i - bets0,
             })
         return {
             "mode": "all_toggles",

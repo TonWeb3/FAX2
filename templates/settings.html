@@ -240,7 +240,7 @@
                              :aria-disabled="form.use_all_toggles ? 'true' : 'false'"
                              class="grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200">
                             <template x-for="t in group.toggles" :key="t.key">
-                                <label :class="form.use_all_toggles ? 'cursor-not-allowed' : (isConflictGhosted(t.key) ? 'opacity-40 pointer-events-none select-none cursor-not-allowed' : 'cursor-pointer hover:bg-gray-700/60')"
+                                <label :class="form.use_all_toggles ? 'cursor-not-allowed' : ((isConflictGhosted(t.key) || isFastUnsupported(t.key)) ? 'opacity-40 pointer-events-none select-none cursor-not-allowed' : 'cursor-pointer hover:bg-gray-700/60')"
                                        :aria-disabled="isToggleGhost(t.key) ? 'true' : 'false'"
                                        class="flex items-start gap-3 bg-gray-900/60 border border-gray-700/80 rounded-lg p-3 transition">
                                     <input type="checkbox"
@@ -251,7 +251,11 @@
                                     <div class="min-w-0">
                                         <div class="flex items-center gap-2 flex-wrap">
                                             <span class="text-sm font-bold text-gray-100" x-text="t.label"></span>
-                                            <span x-show="!form.use_all_toggles && isConflictGhosted(t.key)"
+                                            <span x-show="!form.use_all_toggles && isFastUnsupported(t.key)"
+                                                  class="text-[10px] font-mono uppercase bg-purple-900/50 text-purple-300 border border-purple-500/40 px-1.5 py-0.5 rounded">
+                                                Exact Mode only
+                                            </span>
+                                            <span x-show="!form.use_all_toggles && !isFastUnsupported(t.key) && isConflictGhosted(t.key)"
                                                   class="text-[10px] font-mono uppercase bg-gray-800 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded">
                                                 Blocked by conflict
                                             </span>
@@ -579,13 +583,19 @@
                     'ev.regime_vol_drift_enabled': 'ev.parkinson_vol_enabled',
                 },
 
+                FAST_UNSUPPORTED: [],
+
+                isFastUnsupported(key) {
+                    return this.form.settings.engine_mode === 'fast' && this.FAST_UNSUPPORTED.includes(key);
+                },
+
                 isConflictGhosted(key) {
                     const other = this.CONFLICTS[key];
                     return !!(other && this.form.toggles[other]);
                 },
 
                 isToggleGhost(key) {
-                    return !!this.form.use_all_toggles || this.isConflictGhosted(key);
+                    return !!this.form.use_all_toggles || this.isConflictGhosted(key) || this.isFastUnsupported(key);
                 },
 
                 isFlipGhost() {

@@ -85,7 +85,10 @@ CSP_POLICY = (
 DOWNLOAD_CATALOG: List[Tuple[str, str, str, str, str]] = [
     ("reports", "summary_report", "summary_report.md", "Paper Backtest Report (.md)", "text/markdown"),
     ("reports", "toggle_comparison_md", "toggle_comparison.md", "Per-Toggle Comparison Report (.md)", "text/markdown"),
+    ("reports", "best_worst_days_md", "best_worst_days.md", "Best & Worst Days Report — Summary & Trades (.md)", "text/markdown"),
     ("results", "toggle_comparison_csv", "toggle_comparison.csv", "Per-Toggle Comparison (.csv)", "text/csv"),
+    ("results", "best_worst_days_csv", "best_worst_days.csv", "Best & Worst Days Summary (.csv)", "text/csv"),
+    ("results", "best_worst_days_trades_csv", "best_worst_days_trades.csv", "Best & Worst Days Trades (.csv)", "text/csv"),
     ("results", "trades_csv", "trades.csv", "Paper Trades (.csv)", "text/csv"),
     ("results", "orders_csv", "orders.csv", "Orders Log (.csv)", "text/csv"),
     ("results", "fills_csv", "fills.csv", "Fills Log (.csv)", "text/csv"),
@@ -1020,8 +1023,17 @@ def api_results() -> Dict[str, Any]:
     orders_rows, orders_total = _df_records(out_dir / "orders.csv", limit=300, tail=True)
     fills_rows, fills_total = _df_records(out_dir / "fills.csv", limit=300, tail=True)
     day_rank_rows, day_rank_total = _df_records(out_dir / "day_rank.csv", limit=200, tail=False)
+    bw_rows, bw_total = _df_records(out_dir / "best_worst_days.csv", limit=200, tail=False)
     toggle_rows, toggle_total = _df_records(out_dir / "toggle_comparison.csv", limit=200, tail=False)
     equity_points = _downsample_equity(out_dir / "equity_curve.csv", max_points=240)
+
+    trade_runs: List[Dict[str, str]] = []
+    runs_dir = out_dir / "runs"
+    if runs_dir.is_dir():
+        label_map = {str(r.get("Run_Name") or r.get("run_name") or ""): str(r.get("Label") or r.get("label") or "") for r in toggle_rows}
+        for child in sorted(runs_dir.iterdir()):
+            if child.is_dir() and (child / "trades.csv").is_file() and re.fullmatch(r"[a-zA-Z0-9_]+", child.name):
+                trade_runs.append({"run": child.name, "label": label_map.get(child.name) or child.name})
 
     return {
         "has_results": bool(metrics),
@@ -1031,10 +1043,28 @@ def api_results() -> Dict[str, Any]:
         "equity_curve": equity_points,
         "toggle_comparison": {"rows": toggle_rows, "total": toggle_total},
         "trades": {"rows": trades_rows, "total": trades_total, "showing": len(trades_rows)},
+        "trade_runs": trade_runs,
         "orders": {"rows": orders_rows, "total": orders_total, "showing": len(orders_rows)},
         "fills": {"rows": fills_rows, "total": fills_total, "showing": len(fills_rows)},
         "day_rank": {"rows": day_rank_rows, "total": day_rank_total},
+        "best_worst_days": {"rows": bw_rows, "total": bw_total},
     }
+
+
+@app.get("/api/results/trades")
+def api_results_trades(run: str = "") -> Dict[str, Any]:
+    cfg = _load_safe_config()
+    _, out_dir = _get_dirs(cfg)
+    if not run:
+        rows, total = _df_records(out_dir / "trades.csv", limit=500, tail=True)
+        return {"run": "", "rows": rows, "total": total, "showing": len(rows)}
+    if not re.fullmatch(r"[a-zA-Z0-9_]+", run):
+        raise HTTPException(status_code=400, detail="Invalid run identifier.")
+    target = (out_dir / "runs" / run / "trades.csv").resolve()
+    if not _is_within(target, out_dir):
+        raise HTTPException(status_code=403, detail="Access denied.")
+    rows, total = _df_records(target, limit=500, tail=True)
+    return {"run": run, "rows": rows, "total": total, "showing": len(rows)}
 
 
 @app.get("/api/logs")
